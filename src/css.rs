@@ -138,6 +138,11 @@ impl ClassMap {
         l.iter().filter_map(|c| self.today(c)).collect()
     }
 
+    /// The name of a class in the installed version, or the one given.
+    pub fn current(&self, c: &str) -> String {
+        self.today(c).unwrap_or(c).to_string()
+    }
+
     /// A single new name, for example for patterns in skin.json.
     pub fn translate(&self, token: &str) -> Option<&str> {
         // Themes may already use the new names. Then only the list of renames helps.
@@ -429,6 +434,9 @@ impl Bundle {
         } else {
             return String::new();
         };
+        if target == crate::recolor::IMPORT {
+            return crate::recolor::MARK.into();
+        }
         if target.starts_with("https://") {
             if !self.links.contains(&target) {
                 self.links.push(target);
