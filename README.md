@@ -45,6 +45,13 @@ Some updates rename Steam's classes, and themes no longer fit. `heal.rs` remembe
 
 `data/baseline.txt` is the state that ships with the program, created with `omnivapor --steam-dir <Steam> --snapshot data/baseline.txt`. `data/extra.json` adds to the table in `data/classmap.json`.
 
+## Recolored Steam rules
+`@import "omnivapor:recolored";` in a theme's CSS inserts Steam's own color rules, already recolored for a dark, neutral theme: blue-grey surfaces lose their tint and get darker (`recolor.rs`). They are made on the user's PC, so the theme does not have to ship anything from Steam and stays right after Steam updates.
+- In the client they come from the files in `steamui/css`. On store and community pages Omnivapor reads the stylesheets the page has loaded through the debug interface, without requests of its own.
+- Steam's control blue becomes `--steam-blue-text`, `--steam-blue-surface`, `--steam-blue-light` and `--steam-blue-deep`. A theme that sets these variables gets an accent color, otherwise the blue stays.
+- Online status, friends and the color schemes of the on-screen keyboard keep their colors.
+- A later rule in the theme wins as usual, so put the import at the top.
+
 ## Theme scripts
 They run when "Scripts" is ticked. A script can control Steam, so only switch this on for themes you trust.
 

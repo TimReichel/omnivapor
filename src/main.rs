@@ -10,6 +10,7 @@ mod js;
 mod lua;
 mod migrate;
 mod plugin;
+mod recolor;
 mod steam;
 mod theme;
 mod tray;

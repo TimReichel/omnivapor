@@ -1,3 +1,6 @@
+## 0.10.0
+Themes can now have Omnivapor recolor Steam's own interface, store and community pages instead of shipping copies of Steam's files. Randlos 1.4 needs this version.
+
 ## 0.9.0
 Omnivapor now speaks English, and German on a German Windows. Settings and plugin data are taken over. An old download no longer replaces a newer installed version.
 

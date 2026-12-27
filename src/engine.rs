@@ -1,13 +1,14 @@
 //! Connects to Steam's debug interface and keeps the theme up to date in every window.
 use crate::css::ClassMap;
 use crate::plugin::{Piece, Plugin, Plugins, Task, BINDING, MIRROR, WORLD};
+use crate::recolor::MARK;
 use crate::theme::{is_client, is_web, Options, Page, Theme};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
@@ -18,7 +19,7 @@ const PROBATION: Duration = Duration::from_secs(20);
 const REMOVE: &str = r#"(()=>{const s=window.__sidecarSheet;if(s)document.adoptedStyleSheets=document.adoptedStyleSheets.filter(x=>x!==s);document.querySelectorAll("link[data-sidecar]").forEach(l=>l.remove());delete window.__sidecarSheet;delete window.__sidecar;return ""})()"#;
 /// Theme scripts cannot be taken back, so Steam rebuilds its interface. Games keep running.
 const RESTART: &str = "SteamClient.Browser.RestartJSContext()";
-const PROBE: &str = r#"JSON.stringify({title:document.title,url:location.href,ready:!!document.body,mark:window.__sidecar||"",js:window.__sidecarJs||"",plug:window.__sidecarPlugins||[],panels:Object.keys(window.MILLENNIUM_SIDEBAR_NAVIGATION_PANELS||{}),err:(window.__sidecarErrors||[]).splice(0),cls:[...document.documentElement.classList,...(document.body?document.body.classList:[])]})"#;
+const PROBE: &str = r#"JSON.stringify({title:document.title,url:location.href,ready:!!document.body,mark:window.__sidecar||"",js:window.__sidecarJs||"",plug:window.__sidecarPlugins||[],panels:Object.keys(window.MILLENNIUM_SIDEBAR_NAVIGATION_PANELS||{}),err:(window.__sidecarErrors||[]).splice(0),sheets:[...document.styleSheets].filter(s=>s.href&&!s.disabled&&!s.ownerNode?.hasAttribute?.("data-sidecar")).map(s=>[s.href,s.media.mediaText]),cls:[...document.documentElement.classList,...(document.body?document.body.classList:[])]})"#;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Status {
@@ -124,6 +125,10 @@ enum Ask {
     Inject { target: String, hash: String, scripts: Option<Arc<str>> },
     /// Number of a script that runs on every new web page of this window.
     Web { target: String, key: String },
+    /// Steam has named all stylesheets of a web page.
+    Sheets(String),
+    /// Text of a stylesheet on a web page.
+    Sheet { target: String, url: String },
     Panel(String),
     Front { plugin: String, run: u64, ask: u64 },
     Other,
@@ -143,6 +148,10 @@ struct Tab {
     bound: bool,
     applied: String,
     asked: Option<Instant>,
+    /// Steam reports the stylesheets of this web page: address -> number in Steam.
+    sheets: Option<HashMap<String, String>>,
+    /// Stylesheets whose text is still on its way.
+    loading: usize,
 }
 
 /// Groups the objects Steam holds for `expose_internals`, so that they can be released afterwards.
@@ -259,14 +268,86 @@ impl Link {
 struct Cache {
     revision: u64,
     built: HashMap<(bool, Vec<String>), Ready>,
+    /// With recolored rules, by theme part and stylesheets.
+    filled: HashMap<(String, Vec<(String, String)>), Ready>,
+}
+
+/// Steam's own rules in the colors of `recolor`. Stays valid for as long as Steam runs.
+#[derive(Default)]
+struct Colors {
+    client: Option<Arc<str>>,
+    /// Address of a stylesheet on store and community pages -> recolored rules.
+    web: HashMap<String, Arc<str>>,
+}
+
+/// Finished pages and stylesheets that are kept, a page takes up to a megabyte.
+const KEEP_PAGES: usize = 24;
+const KEEP_SHEETS: usize = 300;
+
+/// All rules of the client. They come from the files, so that parts Steam loads later are already right.
+fn client_colors(dir: &Path, map: &ClassMap) -> Arc<str> {
+    let mut out = String::new();
+    for f in crate::css::css_files(dir) {
+        if let Ok(raw) = std::fs::read(f) {
+            let css = String::from_utf8_lossy(&raw);
+            // The on-screen keyboard has color schemes of its own, which the user picks in Steam.
+            if css.contains(".KeyTheme_") {
+                continue;
+            }
+            out.push_str(&crate::recolor::recolor(&css, "https://steamloopback.host/css/x.css", false, |c| map.current(c)));
+        }
+    }
+    out.into()
+}
+
+/// Puts the recolored rules into the place that the theme has reserved for them.
+fn fill(r: &Ready, sheets: Vec<(String, String)>, colors: &Colors, cache: &mut Cache) -> Ready {
+    let key = (r.hash.clone(), sheets);
+    if let Some(hit) = cache.filled.get(&key) {
+        return hit.clone();
+    }
+    let mut css = String::new();
+    if key.1.is_empty() {
+        css.push_str(colors.client.as_deref().unwrap_or_default());
+    }
+    for (url, media) in &key.1 {
+        let Some(c) = colors.web.get(url).filter(|c| !c.is_empty()) else { continue };
+        if media.is_empty() {
+            css.push_str(c);
+        } else {
+            css.push_str(&format!("@media {media}{{{c}}}\n"));
+        }
+    }
+    let ready = Ready::new(r.bundle.replacen(MARK, &css, 1), &r.links, r.js.clone());
+    if cache.filled.len() >= KEEP_PAGES {
+        cache.filled.clear();
+    }
+    cache.filled.insert(key, ready.clone());
+    ready
 }
 
 #[derive(Clone)]
 struct Ready {
     hash: String,
     css: Arc<str>,
+    /// The style rules without the script around them, if recolored rules are still missing.
+    bundle: Arc<str>,
+    links: Vec<String>,
     /// Identifier and finished script.
     js: Option<(String, Arc<str>)>,
+}
+
+impl Ready {
+    fn new(css: String, links: &[String], js: Option<(String, Arc<str>)>) -> Ready {
+        let hash = hash_of((&css, links));
+        let code = format!("({})({},{},{})", include_str!("inject.js").trim(), json!(css), json!(links), json!(hash));
+        let bundle = if css.contains(MARK) { css.into() } else { "".into() };
+        Ready { hash, css: code.into(), bundle, links: links.to_vec(), js }
+    }
+
+    fn needs_colors(&self) -> bool {
+        !self.bundle.is_empty()
+    }
 }
 
 fn hash_of(v: impl Hash) -> String {
@@ -289,8 +370,6 @@ fn prepare(theme: &Theme, options: &Options, scripts: bool, page: &Page, map: &C
     let map = if is_web(&page.url) { &plain } else { map };
     let (bundle, _) = theme.build(&files, options, map);
     let mut problems: BTreeSet<String> = bundle.missing.iter().cloned().collect();
-    let hash = hash_of((&bundle.css, &bundle.links));
-    let css = format!("({})({},{},{})", include_str!("inject.js").trim(), json!(bundle.css), json!(bundle.links), json!(hash));
     let js = scripts.then(|| theme.scripts(&files, map)).filter(|s| !s.is_empty()).map(|s| {
         problems.extend(s.problems.iter().cloned());
         let id = hash_of(s.finish(""));
@@ -302,7 +381,7 @@ fn prepare(theme: &Theme, options: &Options, scripts: bool, page: &Page, map: &C
         let some = problems.into_iter().take(3).collect::<Vec<_>>().join(", ");
         notes.push(if more > 0 { t!("The theme is missing something: {} and {} more files", some, more) } else { t!("The theme is missing something: {}", some) });
     }
-    let r = Ready { hash, css: css.into(), js };
+    let r = Ready::new(bundle.css, &bundle.links, js);
     cache.built.insert(key, r.clone());
     Some(r)
 }
@@ -355,7 +434,7 @@ pub fn run(state: State) {
                     }
                 }
                 state.lock().unwrap().say(t!("Connected to Steam ({} classes in this version).", map.live_count()));
-                let injected = serve(&state, link, &map, Plugins::new(&store, &dir));
+                let injected = serve(&state, link, &dir, &map, Plugins::new(&store, &dir));
                 let mut s = state.lock().unwrap();
                 s.status = Status::Waiting;
                 if !s.quit {
@@ -441,10 +520,11 @@ fn equip(link: &mut Link, target: &str, tab: &mut Tab, pieces: &[Piece]) {
 }
 
 /// Runs while the connection is up. Returns when a theme was first loaded.
-fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) -> Option<Instant> {
+fn serve(state: &State, mut link: Link, dir: &Path, map: &ClassMap, mut plugins: Plugins) -> Option<Instant> {
     let mut tabs: HashMap<String, Tab> = HashMap::new();
     let mut attaching: BTreeSet<String> = BTreeSet::new();
     let mut cache = Cache::default();
+    let mut colors = Colors::default();
     let mut first: Option<Instant> = None;
     let mut sweep = Instant::now();
     let mut seen_revision = 0;
@@ -547,7 +627,7 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                         let session = session.to_string();
                         link.send(Some(&session), "Page.enable", json!({}), Ask::Other);
                         link.eval(&session, PROBE, Ask::Probe(target.clone()));
-                        tabs.insert(target, Tab { session, title: String::new(), client: false, js: String::new(), plugins: Vec::new(), web: HashMap::new(), bound: false, applied: String::new(), asked: Some(Instant::now()) });
+                        tabs.insert(target, Tab { session, title: String::new(), client: false, js: String::new(), plugins: Vec::new(), web: HashMap::new(), bound: false, applied: String::new(), asked: Some(Instant::now()), sheets: None, loading: 0 });
                     }
                 }
                 Some(Ask::Probe(target)) => {
@@ -636,6 +716,44 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                     for n in notes {
                         state.lock().unwrap().say(n);
                     }
+                    let wanted = match wanted {
+                        Some(r) if r.needs_colors() && tab.client => {
+                            colors.client.get_or_insert_with(|| client_colors(dir, map));
+                            Some(fill(&r, Vec::new(), &colors, &mut cache))
+                        }
+                        Some(r) if r.needs_colors() => {
+                            let session = tab.session.clone();
+                            let Some(known) = &tab.sheets else {
+                                // Steam first names all stylesheets, then the page is looked at again.
+                                tab.sheets = Some(HashMap::new());
+                                tab.asked = Some(Instant::now());
+                                link.send(Some(&session), "DOM.enable", json!({}), Ask::Other);
+                                link.send(Some(&session), "CSS.enable", json!({}), Ask::Sheets(target));
+                                continue;
+                            };
+                            let sheets: Vec<(String, String)> = serde_json::from_value(v["sheets"].clone()).unwrap_or_default();
+                            let missing: BTreeSet<&String> = sheets.iter().map(|s| &s.0).filter(|u| !colors.web.contains_key(*u) && known.contains_key(*u)).collect();
+                            if !missing.is_empty() {
+                                tab.loading = missing.len();
+                                tab.asked = Some(Instant::now());
+                                for url in missing {
+                                    link.send(Some(&session), "CSS.getStyleSheetText", json!({"styleSheetId": known[url]}), Ask::Sheet { target: target.clone(), url: url.clone() });
+                                }
+                                continue;
+                            }
+                            // Without any recolorable rules, the place still has to be cleared.
+                            let sheets = if sheets.is_empty() { vec![Default::default()] } else { sheets };
+                            Some(fill(&r, sheets, &colors, &mut cache))
+                        }
+                        r => {
+                            if tab.sheets.take().is_some() {
+                                let session = tab.session.clone();
+                                link.send(Some(&session), "CSS.disable", json!({}), Ask::Other);
+                                link.send(Some(&session), "DOM.disable", json!({}), Ask::Other);
+                            }
+                            r
+                        }
+                    };
                     let want_js = wanted.as_ref().and_then(|r| r.js.as_ref()).map(|j| j.0.clone()).unwrap_or_default();
                     let stale = tab.client && !tab.js.is_empty() && tab.js != want_js;
                     let session = tab.session.clone();
@@ -719,6 +837,34 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                         *slot = id.into();
                     }
                 }
+                Some(Ask::Sheets(target)) => {
+                    let Some(tab) = tabs.get_mut(&target) else { continue };
+                    let s = tab.session.clone();
+                    tab.asked = Some(Instant::now());
+                    link.eval(&s, PROBE, Ask::Probe(target));
+                }
+                Some(Ask::Sheet { target, url }) => {
+                    let Some(tab) = tabs.get_mut(&target) else { continue };
+                    match result["text"].as_str().filter(|t| !t.is_empty()) {
+                        Some(text) => {
+                            if colors.web.len() >= KEEP_SHEETS {
+                                colors.web.clear();
+                            }
+                            let c = crate::recolor::recolor(text, &url, true, str::to_string);
+                            colors.web.insert(url, c.into());
+                        }
+                        // The page has moved on or the file could not be read. Without a number, nobody asks for it again.
+                        None => {
+                            tab.sheets.as_mut().map(|s| s.remove(&url));
+                        }
+                    }
+                    tab.loading = tab.loading.saturating_sub(1);
+                    if tab.loading == 0 {
+                        let s = tab.session.clone();
+                        tab.asked = Some(Instant::now());
+                        link.eval(&s, PROBE, Ask::Probe(target));
+                    }
+                }
                 Some(Ask::Panel(id)) => {
                     let error = result["exceptionDetails"]["exception"]["description"].as_str().and_then(|e| e.lines().next());
                     if result["result"]["value"] != "open" {
@@ -779,6 +925,24 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
             "Target.detachedFromTarget" => {
                 let s = p["sessionId"].as_str().unwrap_or_default().to_string();
                 tabs.retain(|_, t| t.session != s);
+            }
+            "CSS.styleSheetAdded" => {
+                let s = msg["sessionId"].as_str().unwrap_or_default().to_string();
+                let h = &p["header"];
+                let (Some(url), Some(number)) = (h["sourceURL"].as_str().filter(|u| u.starts_with("https://")), h["styleSheetId"].as_str()) else { continue };
+                if h["isInline"] == true {
+                    continue;
+                }
+                if let Some((id, t)) = tabs.iter_mut().find(|(_, t)| t.session == s) {
+                    if let Some(sheets) = &mut t.sheets {
+                        sheets.insert(url.into(), number.into());
+                    }
+                    // Pages load parts later. Their colors should not wait for the next round.
+                    if t.asked.is_none() {
+                        t.asked = Some(Instant::now());
+                        link.eval(&s, PROBE, Ask::Probe(id.clone()));
+                    }
+                }
             }
             "Page.domContentEventFired" | "Page.loadEventFired" => {
                 let s = msg["sessionId"].as_str().unwrap_or_default().to_string();
