@@ -1,0 +1,28 @@
+[package]
+name = "omnivapor"
+version = "0.8.0"
+edition = "2021"
+description = "Lädt Themes und Plugins in den Steam-Client, ohne sich in den Steam-Prozess einzuhängen"
+license = "MIT"
+# Von hier holt Omnivapor seine Updates.
+repository = "https://github.com/TimReichel/omnivapor"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tungstenite = "0.30"
+fancy-regex = "0.16"
+base64 = "0.22"
+sha2 = "0.10"
+mlua = { version = "0.11", features = ["luajit", "vendored"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip", "socks-proxy"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+tray-icon = { version = "0.28", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = 2
+strip = true
+lto = "thin"

@@ -1,0 +1,9 @@
+{
+  "size-on-disk": [
+    ["\"Size on Disk\"===d.props.children", "\"Size on Disk\"===(d?.props?.children??d)"]
+  ],
+  "achievement-groups": [
+    ["function Pe(e){const n=e[1];if(!", "function Pe(e) { const n = e[1]; if (n && n.asPanel === true && !n.overlayPinned && e[2] === undefined && typeof n.useAppName === \"function\" && typeof e[0] === \"function\") { let w = _e.get(e[0]); if (!w) { const o = e[0]; class G extends t.Component { state = {}; static getDerivedStateFromError(x) { return { x }; } render() { const x = this.state.x; return x ? t.createElement(\"div\", { style: { padding: 16, color: \"#dcdedf\" } }, \"Achievement Groups: \" + (x.message ?? x)) : this.props.children; } } w = (p) => { const [g, s] = t.useState(false); const b = (l, v) => t.createElement(\"button\", { key: l, role: \"tab\", \"aria-selected\": g === v, onClick: () => s(v), style: { all: \"unset\", cursor: \"pointer\", padding: \"8px 14px\", fontSize: 14, fontWeight: 600, color: g === v ? \"#fff\" : \"#8b929a\", borderBottom: \"2px solid \" + (g === v ? \"#1a9fff\" : \"transparent\") } }, l); return t.createElement(\"div\", { style: { display: \"flex\", flexDirection: \"column\", height: \"100%\", width: \"100%\", minHeight: 0 } }, t.createElement(\"div\", { role: \"tablist\", className: \"SidecarAchievementTabs\", style: { display: \"flex\", flexShrink: 0, gap: 8, padding: \"8px 16px 0\" } }, b(\"Achievements\", false), b(\"Achievement Groups\", true)), t.createElement(\"div\", { style: { flex: \"1 1 0\", minHeight: 0, overflow: g ? \"auto\" : \"hidden\", padding: g ? \"0 16px\" : 0 } }, g ? t.createElement(G, { key: p.appid }, t.createElement(Se, { appId: String(p.appid) })) : t.createElement(o, p))); }; _e.set(o, w); } e[0] = w; return; }if(!"],
+    ["??(async e=>e.children)", "??n.Focusable??(({onOKActionDescription:a,onGamepadFocus:b,onGamepadBlur:c,onActivate:d,...e})=>t.createElement(\"div\",e))"]
+  ]
+}

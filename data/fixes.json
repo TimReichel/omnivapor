@@ -1,0 +1,3 @@
+{
+  "SpaceTheme for Steam": "/* Das Theme blendet das Pokal-Symbol aus, aber nicht seinen Rahmen. Dadurch rückt der Balken ein. */\n.xHIANR30EtQ- ._53OO-O0YPtI- > .Bj8vGJI7AGo-:first-child:not(:last-child) { display: none; }"
+}
