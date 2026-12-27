@@ -1,6 +1,6 @@
 (async () => {
-  // Liefert je Steam-Modul eine Funktion daraus. Über sie findet Omnivapor den Gültigkeitsbereich des Moduls
-  // und damit auch Namen, die Steam nicht exportiert, die Plugins aber brauchen.
+  // Returns one function per Steam module. Through it, Omnivapor finds the scope of the module and with it
+  // the names that Steam does not export but plugins need.
   const w = window;
   while (!(w.App?.BFinishedInitBeforeLogin?.() ?? w.App?.BFinishedInitStageOne?.())) await new Promise((r) => setTimeout(r, 50));
   const urls = new Set([...document.querySelectorAll('link[rel="modulepreload"], script[type="module"][src]')].map((e) => e.href || e.src));

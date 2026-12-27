@@ -1,0 +1,55 @@
+# Checks every change. If Cargo.toml on main has a new version, it is built and released.
+name: Check and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --locked
+      - run: python3 sdk/licenses.py --check
+  release:
+    needs: check
+    # While the repository is private, nobody could download the result.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    concurrency: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Look for a new version
+        id: v
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "new=no" >> "$GITHUB_OUTPUT"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+      - name: Build
+        if: steps.v.outputs.new == 'yes'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          # The top section of CHANGELOG.md is shown next to the button in the window and in the release.
+          test "$(sed -n '1s/^## //p' CHANGELOG.md)" = "${{ steps.v.outputs.v }}"
+          sed -n '2,/^## /{/^## /!p}' CHANGELOG.md | sed '/^$/d' > notes.txt
+          sh test/package.sh package "$(tr '\n' ' ' < notes.txt)"
+      - name: Add the source of the SDK
+        if: steps.v.outputs.new == 'yes'
+        run: |
+          # The LGPL requires the source of the library that is inside the program as data/sdk.js.
+          mkdir -p source/sdk
+          curl -fsSL https://github.com/SteamClientHomebrew/Millennium/archive/97b5a33.tar.gz | tar xz -C source/sdk --strip-components=4 --wildcards '*/src/typescript/sdk/*'
+          test -f source/sdk/src/index.ts
+          cp sdk/build.mjs LICENSE-SDK-LGPL.txt source/sdk/
+          tar czf package/sdk-source.tar.gz -C source sdk
+      - name: Release
+        if: steps.v.outputs.new == 'yes'
+        run: gh release create "v${{ steps.v.outputs.v }}" package/* --target "$GITHUB_SHA" --title "Omnivapor ${{ steps.v.outputs.v }}" --notes-file notes.txt

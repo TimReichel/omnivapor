@@ -1,4 +1,4 @@
-//! Verbindet sich mit Steams Debug-Schnittstelle und hält das Theme auf allen Fenstern aktuell.
+//! Connects to Steam's debug interface and keeps the theme up to date in every window.
 use crate::css::ClassMap;
 use crate::plugin::{Piece, Plugin, Plugins, Task, BINDING, MIRROR, WORLD};
 use crate::theme::{is_client, is_web, Options, Page, Theme};
@@ -13,40 +13,40 @@ use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
 const SWEEP: Duration = Duration::from_secs(2);
-/// Bricht Steam so kurz nach dem Laden ab, gilt das Theme als verdächtig.
+/// If Steam quits this soon after loading, the theme is a suspect.
 const PROBATION: Duration = Duration::from_secs(20);
 const REMOVE: &str = r#"(()=>{const s=window.__sidecarSheet;if(s)document.adoptedStyleSheets=document.adoptedStyleSheets.filter(x=>x!==s);document.querySelectorAll("link[data-sidecar]").forEach(l=>l.remove());delete window.__sidecarSheet;delete window.__sidecar;return ""})()"#;
-/// Theme-Skripte lassen sich nicht zurücknehmen, deshalb baut Steam seine Oberfläche neu auf. Spiele laufen weiter.
+/// Theme scripts cannot be taken back, so Steam rebuilds its interface. Games keep running.
 const RESTART: &str = "SteamClient.Browser.RestartJSContext()";
 const PROBE: &str = r#"JSON.stringify({title:document.title,url:location.href,ready:!!document.body,mark:window.__sidecar||"",js:window.__sidecarJs||"",plug:window.__sidecarPlugins||[],panels:Object.keys(window.MILLENNIUM_SIDEBAR_NAVIGATION_PANELS||{}),err:(window.__sidecarErrors||[]).splice(0),cls:[...document.documentElement.classList,...(document.body?document.body.classList:[])]})"#;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Status {
     Waiting,
-    /// Auf dem Port antwortet etwas anderes als Steam.
+    /// Something other than Steam answers on the port.
     Foreign,
     Connected { pages: usize, themed: usize },
 }
 
 pub struct Shared {
     pub steam_dir: Option<PathBuf>,
-    /// Ordner für Einstellungen und den zuletzt gesehenen Steam-Stand.
+    /// Folder for settings and the last seen state of Steam.
     pub store: PathBuf,
     pub port: u16,
     pub enabled: bool,
     pub theme: Option<Theme>,
     pub options: Options,
-    /// Wird bei jeder Änderung erhöht, damit die Seiten neu gestaltet werden.
+    /// Goes up with every change, so that the pages are styled again.
     pub revision: u64,
     pub status: Status,
     pub log: Vec<String>,
-    /// Theme-Skripte ausführen.
+    /// Run theme scripts.
     pub scripts: bool,
-    /// Eingeschaltete Plugins.
+    /// Plugins that are switched on.
     pub plugins: Vec<Plugin>,
-    /// Geladene Plugins mit eigener Einstellungsseite.
+    /// Loaded plugins with a settings page of their own.
     pub panels: Vec<String>,
-    /// Einstellungsseite, die geöffnet werden soll.
+    /// Settings page that should be opened.
     pub open_panel: Option<String>,
     pub crashes: u32,
     pub safe_mode: bool,
@@ -103,7 +103,7 @@ fn http_get(port: u16, path: &str) -> Option<Value> {
             Ok(0) | Err(_) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
-        // Chromium hält die Verbindung trotz "close" manchmal offen.
+        // Chromium sometimes keeps the connection open despite "close".
         if let Some(v) = body(&buf) {
             return Some(v);
         }
@@ -122,7 +122,7 @@ enum Ask {
     Internals(String),
     Script(String),
     Inject { target: String, hash: String, scripts: Option<Arc<str>> },
-    /// Nummer eines Skripts, das auf jeder neuen Webseite dieses Fensters läuft.
+    /// Number of a script that runs on every new web page of this window.
     Web { target: String, key: String },
     Panel(String),
     Front { plugin: String, run: u64, ask: u64 },
@@ -133,22 +133,22 @@ struct Tab {
     session: String,
     title: String,
     client: bool,
-    /// Kennung der Skripte, die auf der Seite laufen.
+    /// Identifies the scripts that run on the page.
     js: String,
-    /// Geladene Plugins, nur beim SharedJSContext.
+    /// Loaded plugins, only for the SharedJSContext.
     plugins: Vec<String>,
-    /// Eingerichtete Plugin-Teile für Webseiten: Kennung -> Nummer in Steam.
+    /// Plugin parts set up for web pages: identifier -> number in Steam.
     web: HashMap<String, String>,
-    /// Die Verbindung zu den Lua-Teilen ist in dieser Sitzung eingerichtet.
+    /// The connection to the Lua parts has been set up in this session.
     bound: bool,
     applied: String,
     asked: Option<Instant>,
 }
 
-/// Fasst die Gegenstände zusammen, die Steam für `expose_internals` festhält, damit sie danach freikommen.
+/// Groups the objects Steam holds for `expose_internals`, so that they can be released afterwards.
 const GROUP: &str = "sidecar";
 
-/// Legt die Namen eines Moduls so ab, wie Millenniums Schnittstelle sie erwartet.
+/// Stores the names of a module the way the plugin SDK expects them.
 const EXPOSE: &str = r#"function (index) {
   const scope = this.object ?? this, out = {};
   for (const name of Object.getOwnPropertyNames(scope)) try { out["__millennium_x_" + name] = scope[name] } catch {}
@@ -159,7 +159,7 @@ struct Link {
     ws: WebSocket<TcpStream>,
     next: u64,
     asks: HashMap<u64, Ask>,
-    /// Nachrichten, die während `ask` ankamen und noch zu bearbeiten sind.
+    /// Messages that arrived during `ask` and still have to be handled.
     waiting: VecDeque<Value>,
 }
 
@@ -199,7 +199,7 @@ impl Link {
         self.send(Some(session), "Runtime.evaluate", json!({"expression": js, "returnByValue": true}), ask)
     }
 
-    /// Ok(None) bedeutet: gerade nichts zu lesen.
+    /// Ok(None) means: nothing to read right now.
     fn read(&mut self) -> Result<Option<Value>, ()> {
         match self.waiting.pop_front() {
             Some(v) => Ok(Some(v)),
@@ -207,7 +207,7 @@ impl Link {
         }
     }
 
-    /// Stellt eine Frage und wartet auf die Antwort; alles andere bleibt für `read` liegen.
+    /// Asks a question and waits for the answer; everything else is left for `read`.
     fn ask(&mut self, session: &str, method: &str, params: Value, until: Instant) -> Option<Value> {
         self.next += 1;
         let id = self.next;
@@ -223,8 +223,8 @@ impl Link {
         None
     }
 
-    /// Macht die nicht exportierten Namen von Steams Modulen für Plugins auffindbar. Millennium schreibt dafür
-    /// Steams Dateien um; hier genügt ein lesender Blick über die Debug-Schnittstelle.
+    /// Lets plugins find the names Steam's modules do not export. Rewriting Steam's files is not
+    /// necessary for that, a reading look through the debug interface is enough.
     fn expose_internals(&mut self, session: &str, list: &str) -> Option<()> {
         let until = Instant::now() + Duration::from_secs(5);
         let own = |id: &str| json!({"objectId": id, "ownProperties": true});
@@ -254,7 +254,7 @@ impl Link {
     }
 }
 
-/// Fertiges CSS je Dateikombination, damit nicht jede Seite neu gerechnet wird.
+/// Finished CSS per combination of files, so that it is not computed again for every page.
 #[derive(Default)]
 struct Cache {
     revision: u64,
@@ -265,7 +265,7 @@ struct Cache {
 struct Ready {
     hash: String,
     css: Arc<str>,
-    /// Kennung und fertiges Skript.
+    /// Identifier and finished script.
     js: Option<(String, Arc<str>)>,
 }
 
@@ -284,7 +284,7 @@ fn prepare(theme: &Theme, options: &Options, scripts: bool, page: &Page, map: &C
     if let Some(hit) = cache.built.get(&key) {
         return Some(hit.clone());
     }
-    // Shop und Community haben eigene Klassennamen, die zufällig wie alte aus dem Client heißen können.
+    // Store and community have class names of their own, which may happen to look like old ones from the client.
     let plain = ClassMap::default();
     let map = if is_web(&page.url) { &plain } else { map };
     let (bundle, _) = theme.build(&files, options, map);
@@ -300,15 +300,14 @@ fn prepare(theme: &Theme, options: &Options, scripts: bool, page: &Page, map: &C
     if !problems.is_empty() {
         let more = problems.len().saturating_sub(3);
         let some = problems.into_iter().take(3).collect::<Vec<_>>().join(", ");
-        let rest = if more > 0 { format!(" und {more} weitere Dateien") } else { String::new() };
-        notes.push(format!("Im Theme fehlt etwas: {some}{rest}"));
+        notes.push(if more > 0 { t!("The theme is missing something: {} and {} more files", some, more) } else { t!("The theme is missing something: {}", some) });
     }
     let r = Ready { hash, css: css.into(), js };
     cache.built.insert(key, r.clone());
     Some(r)
 }
 
-/// Hält den Motor an und wartet, bis das Theme aus Steam entfernt ist.
+/// Stops the engine and waits until the theme has been removed from Steam.
 pub fn finish(state: &State) {
     state.lock().unwrap().quit = true;
     let end = Instant::now() + Duration::from_secs(4);
@@ -319,7 +318,7 @@ pub fn finish(state: &State) {
 
 pub fn run(state: State) {
     let mut announced = false;
-    let mut millennium: Option<(Instant, bool)> = None;
+    let mut other: Option<(Instant, bool)> = None;
     loop {
         let (port, dir) = {
             let s = state.lock().unwrap();
@@ -328,14 +327,14 @@ pub fn run(state: State) {
             }
             (s.port, s.steam_dir.clone().unwrap_or_default())
         };
-        if millennium.is_none_or(|m| m.0.elapsed() > Duration::from_secs(10)) {
-            let active = crate::steam::millennium(&dir) == crate::steam::Millennium::Active;
-            if active && !millennium.is_some_and(|m| m.1) {
-                state.lock().unwrap().say("Millennium ist aktiv, deshalb hält sich Omnivapor zurück.");
+        if other.is_none_or(|m| m.0.elapsed() > Duration::from_secs(10)) {
+            let active = crate::steam::other_loader(&dir) == crate::steam::OtherLoader::Active;
+            if active && !other.is_some_and(|m| m.1) {
+                state.lock().unwrap().say(t!("Another theme loader is active, so Omnivapor stays out of the way."));
             }
-            millennium = Some((Instant::now(), active));
+            other = Some((Instant::now(), active));
         }
-        if millennium.is_some_and(|m| m.1) {
+        if other.is_some_and(|m| m.1) {
             state.lock().unwrap().status = Status::Waiting;
             std::thread::sleep(Duration::from_secs(1));
             continue;
@@ -352,25 +351,25 @@ pub fn run(state: State) {
                     let mut s = state.lock().unwrap();
                     s.say(n);
                     if let Some(((ok, all), name)) = fit {
-                        s.say(format!("{name}: {ok} von {all} Klassen passen zu dieser Version ({} %).", ok * 100 / all));
+                        s.say(t!("{}: {} of {} classes fit this version ({}%).", name, ok, all, ok * 100 / all));
                     }
                 }
-                state.lock().unwrap().say(format!("Mit Steam verbunden ({} Klassen in dieser Version).", map.live_count()));
+                state.lock().unwrap().say(t!("Connected to Steam ({} classes in this version).", map.live_count()));
                 let injected = serve(&state, link, &map, Plugins::new(&store, &dir));
                 let mut s = state.lock().unwrap();
                 s.status = Status::Waiting;
                 if !s.quit {
-                    // Nicht jedes Ende kurz nach dem Laden ist ein Absturz, deshalb erst beim zweiten Mal eingreifen.
+                    // Not every exit soon after loading is a crash, so only step in the second time.
                     if injected.is_some_and(|t| t.elapsed() < PROBATION) {
                         s.crashes += 1;
                         if s.crashes >= 2 {
                             s.safe_mode = true;
                             s.enabled = false;
                             s.plugins.clear();
-                            s.say("Steam hat sich zweimal kurz nach dem Laden von Theme und Plugins beendet. Beides ist jetzt aus.");
+                            s.say(t!("Steam quit twice shortly after loading the theme and plugins. Both are now off."));
                         }
                     }
-                    s.say("Verbindung zu Steam beendet.");
+                    s.say(t!("Connection to Steam closed."));
                 }
             }
             Ok(None) => state.lock().unwrap().status = Status::Waiting,
@@ -378,7 +377,7 @@ pub fn run(state: State) {
                 let mut s = state.lock().unwrap();
                 s.status = Status::Foreign;
                 if !announced {
-                    s.say(format!("Auf Port {port} antwortet ein anderes Programm oder Steam startet noch."));
+                    s.say(t!("Another program answers on port {}, or Steam is still starting.", port));
                     announced = true;
                 }
             }
@@ -406,13 +405,13 @@ fn run_tasks(state: &State, link: &mut Link, tabs: &HashMap<String, Tab>, tasks:
                 let p = json!({"expression": js, "returnByValue": true, "awaitPromise": true});
                 link.send(Some(&s), "Runtime.evaluate", p, Ask::Front { plugin, run, ask });
             }
-            // Ohne Steam-Fenster gibt es niemanden, der antwortet. Das Plugin bekommt beim Neuverbinden einen neuen Prozess.
+            // Without a Steam window there is nobody to answer. The plugin gets a new process when Steam reconnects.
             _ => {}
         }
     }
 }
 
-/// Richtet die Plugin-Teile für Webseiten in einem Fenster ein. Sie laufen dann auch nach jedem Seitenwechsel.
+/// Sets up the plugin parts for web pages in a window. They then also run after every navigation.
 fn equip(link: &mut Link, target: &str, tab: &mut Tab, pieces: &[Piece]) {
     let s = tab.session.clone();
     let gone: Vec<String> = tab.web.keys().filter(|k| !pieces.iter().any(|p| p.0 == **k)).cloned().collect();
@@ -422,9 +421,9 @@ fn equip(link: &mut Link, target: &str, tab: &mut Tab, pieces: &[Piece]) {
         }
     }
     if tab.web.is_empty() && !pieces.is_empty() {
-        // Ohne diese Meldungen richtet Chromium die Verbindung in neuen Seiten nicht ein.
+        // Without these events, Chromium does not set up the connection in new pages.
         link.send(Some(&s), "Runtime.enable", json!({}), Ask::Other);
-        // Nur der abgetrennte Bereich bekommt die Verbindung zu den Lua-Teilen, die Seite selbst nicht.
+        // Only the isolated world gets the connection to the Lua parts, the page itself does not.
         link.send(Some(&s), "Runtime.addBinding", json!({"name": BINDING, "executionContextName": WORLD}), Ask::Other);
         link.send(Some(&s), "Page.addScriptToEvaluateOnNewDocument", json!({"source": MIRROR, "runImmediately": true}), Ask::Other);
     }
@@ -436,12 +435,12 @@ fn equip(link: &mut Link, target: &str, tab: &mut Tab, pieces: &[Piece]) {
         }
     }
     if !gone.is_empty() {
-        // Was ein Plugin auf der Seite geändert hat, verschwindet nur mit ihr.
+        // Whatever a plugin changed on the page only goes away together with the page.
         link.send(Some(&s), "Page.reload", json!({}), Ask::Other);
     }
 }
 
-/// Läuft, solange die Verbindung steht. Gibt zurück, wann zuerst ein Theme geladen wurde.
+/// Runs while the connection is up. Returns when a theme was first loaded.
 fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) -> Option<Instant> {
     let mut tabs: HashMap<String, Tab> = HashMap::new();
     let mut attaching: BTreeSet<String> = BTreeSet::new();
@@ -450,7 +449,7 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
     let mut sweep = Instant::now();
     let mut seen_revision = 0;
     let mut restarted: Option<Instant> = None;
-    // Revision, für die `scripts` gilt, und je Plugin Kennung und Skript.
+    // Revision that `scripts` belongs to, and identifier and script of each plugin.
     let mut scripts: (u64, Vec<(String, String)>) = (0, Vec::new());
     let mut web: (u64, Vec<Piece>) = (0, Vec::new());
     if !link.send(None, "Target.setDiscoverTargets", json!({"discover": true}), Ask::Other) {
@@ -469,7 +468,7 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
             (s.quit, s.revision)
         };
         if quit {
-            // Beim Beenden sieht Steam wieder aus wie vorher.
+            // When quitting, Steam looks the way it did before.
             for (id, t) in tabs.iter_mut() {
                 link.eval(&t.session, REMOVE, Ask::Other);
                 equip(&mut link, id, t, &[]);
@@ -498,7 +497,7 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
             };
             let tasks = plugins.set(wanted);
             scripts = (revision, plugins.active().iter().filter_map(|p| p.script(map)).collect());
-            // Antworten der Plugins sollen nicht auf das nächste Ereignis aus Steam warten.
+            // Answers from plugins should not have to wait for the next event from Steam.
             let wait = if scripts.1.is_empty() { 100 } else { 20 };
             let _ = link.ws.get_ref().set_read_timeout(Some(Duration::from_millis(wait)));
             run_tasks(state, &mut link, &tabs, tasks);
@@ -515,17 +514,17 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
         if let Some(id) = open {
             match tabs.values().find(|t| t.title == "SharedJSContext") {
                 Some(t) => {
-                    let (s, js) = (t.session.clone(), include_str!("panel.js").replace("$NAME", &json!(id).to_string()));
+                    let (s, js) = (t.session.clone(), crate::plugin::panel_script(&id));
                     link.send(Some(&s), "Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true}), Ask::Panel(id));
                 }
-                None => state.lock().unwrap().say("Steam ist noch nicht so weit. Bitte gleich noch einmal versuchen."),
+                None => state.lock().unwrap().say(t!("Steam is not ready yet. Please try again in a moment.")),
             }
         }
         if sweep.elapsed() >= SWEEP || revision != seen_revision {
             seen_revision = revision;
             sweep = Instant::now();
             for (id, t) in tabs.iter_mut() {
-                // Eine hängende Seite wird nicht mit Anfragen überhäuft.
+                // A page that hangs is not flooded with requests.
                 if t.asked.is_none_or(|a| a.elapsed() > Duration::from_secs(15)) {
                     t.asked = Some(Instant::now());
                     if !link.eval(&t.session, PROBE, Ask::Probe(id.clone())) {
@@ -572,9 +571,9 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter_map(|e| Some(format!("Theme-Skript in „{}“: {}", page.title, e.as_str()?)))
+                        .filter_map(|e| Some(t!("Theme script in “{}”: {}", page.title, e.as_str()?)))
                         .collect();
-                    // Kopieren statt rechnen, solange die Sperre gehalten wird: die Oberfläche soll flüssig bleiben.
+                    // Copy instead of computing while the lock is held: the interface should stay smooth.
                     let (theme, options, use_scripts, revision) = {
                         let s = state.lock().unwrap();
                         (if s.enabled { s.theme.clone() } else { None }, s.options.clone(), s.scripts, s.revision)
@@ -587,12 +586,12 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                         let new: Vec<&(String, String)> = scripts.1.iter().filter(|s| !tab.plugins.contains(&s.0)).collect();
                         let session = tab.session.clone();
                         if removed {
-                            // Ein geladenes Plugin lässt sich nur mit einem Neuaufbau entfernen.
+                            // A loaded plugin can only be removed by rebuilding the interface.
                             if restarted.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
                                 restarted = Some(Instant::now());
                                 link.eval(&session, RESTART, Ask::Other);
                                 tab.plugins.clear();
-                                state.lock().unwrap().say("Steam baut seine Oberfläche neu auf, weil sich die Plugins geändert haben.");
+                                state.lock().unwrap().say(t!("Steam is rebuilding its interface because the plugins have changed."));
                                 for t in tabs.values_mut().filter(|t| t.client) {
                                     t.js.clear();
                                     t.applied.clear();
@@ -600,7 +599,7 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                             }
                             continue;
                         }
-                        // Nach einem Absturz von Omnivapor sind die Plugins noch geladen, ihre Verbindung gehörte aber zur alten Sitzung.
+                        // After a crash of Omnivapor, the plugins are still loaded, but their connection belonged to the old session.
                         if !new.is_empty() || (!tab.bound && !tab.plugins.is_empty()) {
                             tab.bound = true;
                             link.send(Some(&session), "Runtime.addBinding", json!({"name": BINDING}), Ask::Other);
@@ -642,9 +641,9 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                     let session = tab.session.clone();
                     match wanted {
                         Some(r) => {
-                            if mark == format!("blockiert:{}", r.hash) {
+                            if mark == format!("blocked:{}", r.hash) {
                                 tab.applied.clear();
-                                state.lock().unwrap().say(format!("Das Theme hat „{}“ leer gemacht und wurde dort zurückgenommen.", page.title));
+                                state.lock().unwrap().say(t!("The theme left “{}” empty and was removed there.", page.title));
                             } else {
                                 let run = r.js.filter(|_| tab.js.is_empty()).map(|j| j.1);
                                 if mark != r.hash {
@@ -671,12 +670,12 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                             restarted = Some(Instant::now());
                             let s = t.session.clone();
                             link.eval(&s, RESTART, Ask::Other);
-                            // Die alten Fenster antworten danach oft nie mehr. Ihr letzter Stand darf keinen weiteren Neuaufbau auslösen.
+                            // The old windows often never answer after that. Their last state must not trigger another rebuild.
                             for t in tabs.values_mut().filter(|t| t.client) {
                                 t.js.clear();
                                 t.applied.clear();
                             }
-                            state.lock().unwrap().say("Steam baut seine Oberfläche neu auf, damit die alten Theme-Skripte verschwinden.");
+                            state.lock().unwrap().say(t!("Steam is rebuilding its interface to get rid of the old theme scripts."));
                         }
                     }
                 }
@@ -691,13 +690,13 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                     if let Some(t) = tabs.get_mut(&target) {
                         t.asked = None;
                     }
-                    if result["result"]["value"].as_str() != Some("bereit:react+dom") {
-                        state.lock().unwrap().say("React wurde in Steam nicht gefunden. Einzelne Theme-Funktionen können fehlen.");
+                    if !result["result"]["value"].as_str().is_some_and(|v| v.ends_with(":react+dom")) {
+                        state.lock().unwrap().say(t!("React was not found in Steam. Some theme features may be missing."));
                     }
                 }
                 Some(Ask::Script(title)) => {
                     if let Some(e) = result["exceptionDetails"]["exception"]["description"].as_str() {
-                        state.lock().unwrap().say(format!("Theme-Skript in „{title}“: {}", e.lines().next().unwrap_or_default()));
+                        state.lock().unwrap().say(t!("Theme script in “{}”: {}", title, e.lines().next().unwrap_or_default()));
                     }
                 }
                 Some(Ask::Inject { target, hash, scripts }) => {
@@ -711,7 +710,7 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                         }
                     } else if let Some(e) = result["exceptionDetails"]["exception"]["description"].as_str() {
                         let line = e.lines().next().unwrap_or_default().to_string();
-                        state.lock().unwrap().say(format!("Theme konnte nicht geladen werden: {line}"));
+                        state.lock().unwrap().say(t!("The theme could not be loaded: {}", line));
                     }
                 }
                 Some(Ask::Web { target, key }) => {
@@ -722,8 +721,8 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                 }
                 Some(Ask::Panel(id)) => {
                     let error = result["exceptionDetails"]["exception"]["description"].as_str().and_then(|e| e.lines().next());
-                    if result["result"]["value"] != "offen" {
-                        state.lock().unwrap().say(format!("Die Einstellungen von {id} ließen sich nicht öffnen: {}", error.or(result["result"]["value"].as_str()).unwrap_or("Steam antwortet nicht.")));
+                    if result["result"]["value"] != "open" {
+                        state.lock().unwrap().say(t!("The settings of {} could not be opened: {}", id, crate::lang::text(error.or(result["result"]["value"].as_str()).unwrap_or("Steam does not answer."))));
                     }
                 }
                 Some(Ask::Front { plugin, run, ask }) => {
@@ -755,8 +754,8 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
                 }
             }
             "Runtime.bindingCalled" => {
-                // Aufrufe kommen aus Steams eigenem Kontext oder aus dem abgetrennten Bereich einer Webseite.
-                // Die Skripte der Webseite selbst haben diese Funktion nicht.
+                // Calls come from Steam's own context or from the isolated world of a web page.
+                // The scripts of the web page itself do not have this function.
                 let s = msg["sessionId"].as_str().unwrap_or_default();
                 let tab = tabs.values().find(|t| t.session == s).filter(|_| p["name"] == BINDING);
                 let from = match tab {
@@ -772,9 +771,9 @@ fn serve(state: &State, mut link: Link, map: &ClassMap, mut plugins: Plugins) ->
             }
             "Target.targetCrashed" => {
                 tabs.remove(p["targetId"].as_str().unwrap_or_default());
-                // Beim Neuaufbau meldet Steam die alten Fenster als abgestürzt.
+                // During a rebuild, Steam reports the old windows as crashed.
                 if restarted.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
-                    state.lock().unwrap().say("Ein Steam-Fenster ist abgestürzt.");
+                    state.lock().unwrap().say(t!("A Steam window has crashed."));
                 }
             }
             "Target.detachedFromTarget" => {

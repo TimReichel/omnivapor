@@ -1,4 +1,4 @@
--- Prüft die nachgebildeten Module.
+-- Checks the modules that plugins can load.
 local json, fs, utils, dt, regex, m = require "json", require "fs", require "utils", require "datetime", require "regex", require "millennium"
 local function eq(a, b) if a ~= b then error(("%s ~= %s"):format(tostring(a), tostring(b)), 2) end end
 eq(require("mod").x, 7)
@@ -19,12 +19,12 @@ eq(fs.filename(f), "ü.txt") eq(fs.extension(f), ".txt") eq(fs.stem(f), "ü")
 eq(fs.parent_path(f), fs.join(base, "sub"))
 eq(fs.relative(f, base), fs.join("sub", "ü.txt"))
 eq(#fs.list(base), 3) eq(#fs.list_recursive(base), 4)
-eq(select(1, fs.list(fs.join(base, "nix"))), nil)
+eq(select(1, fs.list(fs.join(base, "none"))), nil)
 for _, e in ipairs(fs.list(fs.join(base, "sub"))) do eq(e.size, 5) eq(e.is_file, true) eq(e.is_symlink, false) end
-eq(fs.copy_recursive(fs.join(base, "sub"), fs.join(base, "neu")), true)
-eq(select(1, fs.copy_recursive(base, fs.join(base, "neu"))), nil)
-eq(fs.remove_all(fs.join(base, "neu")), 2)
-eq(fs.remove(fs.join(base, "nix")), false)
+eq(fs.copy_recursive(fs.join(base, "sub"), fs.join(base, "new")), true)
+eq(select(1, fs.copy_recursive(base, fs.join(base, "new"))), nil)
+eq(fs.remove_all(fs.join(base, "new")), 2)
+eq(fs.remove(fs.join(base, "none")), false)
 eq(table.concat(utils.split("a,b,,c", ","), "|"), "a|b||c")
 eq(utils.trim("  x y \n"), "x y") eq(utils.endswith("abc", "bc"), true)
 eq(utils.url_encode("a b/ä"), "a%20b%2f%c3%a4") eq(utils.url_decode("a%20b"), "a b")
@@ -42,5 +42,5 @@ eq(regex.replace_first("aa", "a", "$1"), "$1a")
 eq(#regex.split("a1b2c", "[0-9]"), 3) eq(regex.match("ab", "a"), false) eq(regex.test("AB", "a", "i"), true)
 eq(select(2, regex.search("a", "(")) ~= nil, true)
 eq(m.cmp_version("2.30.0", "2.4.9"), 1) eq(m.cmp_version("x", "1.0.0"), -2)
-eq((utils.exec("echo hallo")):sub(1, 5), "hallo")
+eq((utils.exec("echo hello")):sub(1, 5), "hello")
 eq(select(1, require("http").get("http://127.0.0.1:9/")), nil)

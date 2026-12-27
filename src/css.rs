@@ -1,12 +1,12 @@
-//! Bereitet Theme-CSS auf: löst @import auf, bettet lokale Dateien ein und
-//! übersetzt alte Steam-Klassennamen in die der installierten Version.
+//! Prepares theme CSS: resolves @import, embeds local files and
+//! translates old Steam class names into those of the installed version.
 use base64::Engine;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_ASSET: u64 = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 16;
-/// Allgemeine Namen, die auch außerhalb der Steam-Module vorkommen.
+/// Common names that also occur outside of Steam's modules.
 const KEEP_NAMES: [&str; 4] = ["gpfocus", "gpfocuswithin", "Focusable", "Panel"];
 
 #[derive(Default)]
@@ -15,7 +15,7 @@ pub struct ClassMap {
     multi: HashMap<String, Vec<String>>,
     names: HashMap<String, Vec<String>>,
     live: HashSet<String>,
-    /// Von Steam seit dem mitgelieferten Stand umbenannt.
+    /// Renamed by Steam since the snapshot that ships with the program.
     renamed: HashMap<String, String>,
 }
 
@@ -32,7 +32,7 @@ pub fn is_class_char(c: u8) -> bool {
     is_class_start(c) || c.is_ascii_digit()
 }
 
-/// Alte Steam-Namen: 19 bis 24 Zeichen, gemischt geschrieben, ohne erkennbares Wort.
+/// Old Steam names: 19 to 24 characters, mixed case, without a recognisable word.
 pub fn looks_hashed(t: &str) -> bool {
     if !(19..=24).contains(&t.len()) || !t.is_ascii() {
         return false;
@@ -101,7 +101,7 @@ pub fn strip_comments(css: &str) -> String {
 impl ClassMap {
     pub fn load(steam_dir: &Path, renamed: HashMap<String, String>) -> Self {
         let v: serde_json::Value =
-            serde_json::from_str(include_str!("../data/classmap.json")).expect("eingebaute Tabelle");
+            serde_json::from_str(include_str!("../data/classmap.json")).expect("bundled table");
         let list = |k: &str| -> HashMap<String, Vec<String>> {
             v[k].as_object()
                 .into_iter()
@@ -115,9 +115,9 @@ impl ClassMap {
         let pairs = |v: &serde_json::Value| -> HashMap<String, String> {
             v.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
         };
-        let extra: serde_json::Value = serde_json::from_str(include_str!("../data/extra.json")).expect("eingebaute Ergänzung");
+        let extra: serde_json::Value = serde_json::from_str(include_str!("../data/extra.json")).expect("bundled additions");
         let mut map = pairs(&v["map"]);
-        // Selbst ermittelte Zuordnungen für Namen, die in Millenniums Tabelle fehlen oder veraltet sind.
+        // Our own matches for names that are missing from the bundled table or outdated there.
         map.extend(pairs(&extra));
         ClassMap { map, multi: list("multi"), names: list("names"), live: live_classes(steam_dir), renamed }
     }
@@ -126,7 +126,7 @@ impl ClassMap {
         self.live.len()
     }
 
-    /// Der heutige Name, falls es die Klasse noch gibt.
+    /// Today's name, if the class still exists.
     fn today<'a>(&'a self, c: &'a str) -> Option<&'a str> {
         if self.live.contains(c) {
             return Some(c);
@@ -138,9 +138,9 @@ impl ClassMap {
         l.iter().filter_map(|c| self.today(c)).collect()
     }
 
-    /// Einzelner neuer Name, z. B. für Muster in skin.json.
+    /// A single new name, for example for patterns in skin.json.
     pub fn translate(&self, token: &str) -> Option<&str> {
-        // Themes können auch schon die neuen Namen verwenden, dann hilft nur die Liste der Umbenennungen.
+        // Themes may already use the new names. Then only the list of renames helps.
         self.map.get(token).and_then(|n| self.today(n)).or_else(|| {
             let n = self.renamed.get(token).filter(|n| !self.live.contains(token) && self.live.contains(*n))?;
             Some(n.as_str())
@@ -176,7 +176,7 @@ impl ClassMap {
         format!(".{t}")
     }
 
-    /// Klassennamen in Skripten. Nur die alten, eindeutigen Namen: lesbare Namen könnten Variablen sein.
+    /// Class names in scripts. Only the old, unmistakable ones: readable names could be variables.
     pub fn rewrite_js(&self, js: &str) -> String {
         let b = js.as_bytes();
         let mut out = String::with_capacity(js.len());
@@ -195,7 +195,7 @@ impl ClassMap {
                 j += 1;
             }
             let t = &js[i..j];
-            // Themes schneiden den Punkt oft mit slice(1) ab, deshalb hier immer genau ein Name.
+            // Themes often cut off the dot with slice(1), so this is always exactly one name.
             let new = self.translate(t).or_else(|| self.multi.get(t).and_then(|l| self.live_of(l).into_iter().next()));
             if let Some(n) = new {
                 out.push_str(&js[from..i]);
@@ -210,7 +210,7 @@ impl ClassMap {
         out
     }
 
-    /// Ersetzt Klassennamen, auch in Attribut-Selektoren und Animationsnamen.
+    /// Replaces class names, also in attribute selectors and animation names.
     pub fn rewrite(&self, css: &str, stats: &mut Stats) -> String {
         let b = css.as_bytes();
         let mut out = String::with_capacity(css.len() + css.len() / 8);
@@ -225,7 +225,7 @@ impl ClassMap {
                 while j < b.len() && is_class_char(b[j]) {
                     j += 1;
                 }
-                // Maskierte Namen wie .a\:b bleiben unverändert.
+                // Escaped names such as .a\:b stay unchanged.
                 if b.get(j) != Some(&b'\\') {
                     out.push_str(&css[from..i]);
                     out.push_str(&self.class(&css[i + 1..j], stats));
@@ -257,7 +257,7 @@ impl ClassMap {
     }
 }
 
-/// Steams aktuelle Stylesheets in fester Reihenfolge.
+/// Steam's current stylesheets in a fixed order.
 pub fn css_files(steam_dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(steam_dir.join("steamui").join("css"))
         .into_iter()
@@ -268,7 +268,7 @@ pub fn css_files(steam_dir: &Path) -> Vec<PathBuf> {
         .collect();
     let stem = |p: &PathBuf| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     if files.iter().any(|p| stem(p).starts_with("chunk~")) {
-        // Steam lässt Dateien uralter Versionen liegen (2783.css). Die zählen nicht.
+        // Steam leaves files of ancient versions behind (2783.css). They do not count.
         files.retain(|p| !stem(p).bytes().all(|c| c.is_ascii_digit()));
     }
     files.sort();
@@ -302,7 +302,7 @@ fn live_classes(steam_dir: &Path) -> HashSet<String> {
     live
 }
 
-/// Löst einen Pfad aus einem Theme auf. Alles außerhalb des Theme-Ordners wird abgelehnt.
+/// Resolves a path from a theme. Anything outside the theme folder is rejected.
 pub fn resolve(root: &Path, base: &Path, reference: &str) -> Option<PathBuf> {
     let r = reference.split(['?', '#']).next()?.trim().replace("%20", " ");
     if r.is_empty() || r.contains(':') || r.starts_with("//") {
@@ -327,7 +327,7 @@ pub fn resolve(root: &Path, base: &Path, reference: &str) -> Option<PathBuf> {
 #[derive(Default)]
 pub struct Bundle {
     pub css: String,
-    /// Externe Stylesheets (z. B. Google Fonts), die als <link> eingefügt werden.
+    /// External stylesheets (such as Google Fonts) that are added as <link>.
     pub links: Vec<String>,
     pub missing: Vec<String>,
 }
@@ -452,7 +452,7 @@ impl Bundle {
             media = rest[5..].trim().to_string();
         }
         if let Some(r) = media.strip_prefix("supports(") {
-            // Klammern zählen, damit supports((a) and (b)) funktioniert.
+            // Count brackets so that supports((a) and (b)) works.
             let mut depth = 1;
             let end = r.char_indices().find_map(|(i, c)| {
                 depth += match c {
@@ -480,7 +480,7 @@ impl Bundle {
         if r.starts_with('#') || r.contains(':') || r.is_empty() {
             return None;
         }
-        // Mit / beginnende Pfade meinen meist Steams eigene Dateien.
+        // Paths starting with / usually mean Steam's own files.
         let Some(p) = resolve(root, base, r) else {
             if !r.starts_with('/') {
                 self.missing.push(r.to_string());
@@ -488,7 +488,7 @@ impl Bundle {
             return None;
         };
         if p.metadata().ok()?.len() > MAX_ASSET {
-            self.missing.push(format!("{r} (zu groß)"));
+            self.missing.push(t!("{} (too large)", r));
             return None;
         }
         let mime = match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -515,16 +515,16 @@ mod tests {
 
     fn cm() -> ClassMap {
         ClassMap {
-            map: [("_1fEbX-PfpZ2FhkhttWcm-V".into(), "abcDEF123-_-".into()), ("zXrpABNQHpWKgSzqnGlL".into(), "weg-".into())].into(),
+            map: [("_1fEbX-PfpZ2FhkhttWcm-V".into(), "abcDEF123-_-".into()), ("zXrpABNQHpWKgSzqnGlL".into(), "gone-".into())].into(),
             multi: [("A8t0l4hosrczsiZ0vmoNi".into(), vec!["m1-".into(), "m2-".into()])].into(),
             names: [("AccountMenu".into(), vec!["n1-".into(), "n2-".into()])].into(),
-            renamed: [("altNEU12345-".into(), "m1-".into())].into(),
+            renamed: [("oldNEW12345-".into(), "m1-".into())].into(),
             live: ["abcDEF123-_-", "m1-", "m2-", "n1-"].iter().map(|s| s.to_string()).collect(),
         }
     }
 
     #[test]
-    fn uebersetzt_namen() {
+    fn translates_names() {
         let mut s = Stats::default();
         let out = cm().rewrite(
             ".a ._1fEbX-PfpZ2FhkhttWcm-V:hover{opacity:.5;margin:-.5em}[class*=\"_1fEbX-PfpZ2FhkhttWcm-V\"]{}.A8t0l4hosrczsiZ0vmoNi{}.AccountMenu{}.zXrpABNQHpWKgSzqnGlL{background:url(x._1fEbX-PfpZ2FhkhttWcm-V)}",
@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn folgt_umbenennungen() {
+    fn follows_renames() {
         let mut c = cm();
         c.renamed = [("abcDEF123-_-".to_string(), "xyzGHI456-_-".to_string())].into();
         c.live = ["xyzGHI456-_-".to_string()].into();
@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn alte_version_bleibt_unveraendert() {
+    fn old_version_stays_unchanged() {
         let mut c = cm();
         c.live = ["_1fEbX-PfpZ2FhkhttWcm-V".to_string()].into();
         let mut s = Stats::default();
@@ -556,21 +556,21 @@ mod tests {
     }
 
     #[test]
-    fn importe_und_grenzen() {
-        let d = std::env::temp_dir().join(format!("sidecar-css-{}", std::process::id()));
+    fn imports_and_limits() {
+        let d = std::env::temp_dir().join(format!("omnivapor-css-{}", std::process::id()));
         let t = d.join("theme");
         std::fs::create_dir_all(t.join("sub")).unwrap();
-        std::fs::write(d.join("geheim.css"), ".geheim{}").unwrap();
-        std::fs::write(t.join("a.css"), "/* @import 'nix.css'; */@import url(\"sub/b.css\") screen;@import '../geheim.css';@import url('https://fonts.example/x?a=1;2');.a{background:url( './p.svg' )}").unwrap();
+        std::fs::write(d.join("secret.css"), ".secret{}").unwrap();
+        std::fs::write(t.join("a.css"), "/* @import 'none.css'; */@import url(\"sub/b.css\") screen;@import '../secret.css';@import url('https://fonts.example/x?a=1;2');.a{background:url( './p.svg' )}").unwrap();
         std::fs::write(t.join("p.svg"), "<svg/>").unwrap();
         std::fs::write(t.join("sub/b.css"), "@import '../a.css';.b{background:url(../p.svg)}").unwrap();
         let mut b = Bundle::default();
         b.add_file(&t, "a.css");
         assert!(b.css.contains("@media screen {") && b.css.contains(".b{background:url(\"data:image/svg+xml;base64,"));
         assert!(b.css.contains(".a{background:url(\"data:"));
-        assert!(!b.css.contains("geheim"));
+        assert!(!b.css.contains("secret"));
         assert_eq!(b.links, ["https://fonts.example/x?a=1;2"]);
-        assert_eq!(b.missing, ["../geheim.css"]);
+        assert_eq!(b.missing, ["../secret.css"]);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

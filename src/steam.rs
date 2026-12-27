@@ -1,14 +1,18 @@
-//! Findet, startet und beendet Steam. Verändert Steam-Dateien nur auf ausdrücklichen Klick.
+//! Finds, starts and quits Steam. Only changes Steam's files after an explicit click.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PROXY: &str = "wsock32.dll";
-const PAUSED: &str = "wsock32.dll.omnivapor-pausiert";
-/// Name aus der Zeit als „Sidecar“.
-const PAUSED_OLD: &str = "wsock32.dll.sidecar-pausiert";
+const PAUSED: &str = "wsock32.dll.omnivapor-paused";
 
+/// The paused DLL, also under the names that earlier versions gave it.
+fn paused(dir: &Path) -> Option<PathBuf> {
+    std::iter::once(PAUSED).chain(crate::migrate::PAUSED).map(|n| dir.join(n)).find(|p| p.is_file())
+}
+
+/// State of another theme loader that hooks into Steam through a DLL. It and Omnivapor cannot run at the same time.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Millennium {
+pub enum OtherLoader {
     Absent,
     Active,
     Paused,
@@ -37,7 +41,7 @@ pub fn find() -> Option<PathBuf> {
     None
 }
 
-/// Läuft gerade ein Spiel? Dann darf Steam nicht neu gestartet werden.
+/// Is a game running? Then Steam must not be restarted.
 pub fn game_running() -> bool {
     #[cfg(windows)]
     {
@@ -68,7 +72,7 @@ pub fn start(dir: &Path) -> Result<(), String> {
         .current_dir(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Steam ließ sich nicht starten: {e}"))
+        .map_err(|e| t!("Steam could not be started: {}", e))
 }
 
 pub fn shutdown(dir: &Path) -> Result<(), String> {
@@ -77,75 +81,68 @@ pub fn shutdown(dir: &Path) -> Result<(), String> {
         .current_dir(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Steam ließ sich nicht beenden: {e}"))
+        .map_err(|e| t!("Steam could not be quit: {}", e))
 }
 
 pub fn ui_build(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("steamui").join("changelist.txt")).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-fn is_millennium_proxy(p: &Path) -> bool {
+fn is_loader(p: &Path) -> bool {
     std::fs::read(p).is_ok_and(|b| {
         let has = |n: &[u8]| b.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
         has(b"millennium") || has(b"m\0i\0l\0l\0e\0n\0n\0i\0u\0m")
     })
 }
 
-pub fn millennium(dir: &Path) -> Millennium {
-    if is_millennium_proxy(&dir.join(PROXY)) {
-        Millennium::Active
-    } else if [PAUSED, PAUSED_OLD].iter().any(|p| dir.join(p).is_file()) {
-        Millennium::Paused
+pub fn other_loader(dir: &Path) -> OtherLoader {
+    if is_loader(&dir.join(PROXY)) {
+        OtherLoader::Active
+    } else if paused(dir).is_some() {
+        OtherLoader::Paused
     } else {
-        Millennium::Absent
+        OtherLoader::Absent
     }
 }
 
-/// Pausiert Millennium durch Umbenennen seiner Ladedatei. Themes und Einstellungen bleiben liegen.
-pub fn pause_millennium(dir: &Path, pause: bool) -> Result<(), String> {
-    let (from, to) = if pause {
-        (PROXY, PAUSED)
-    } else if dir.join(PAUSED).is_file() {
-        (PAUSED, PROXY)
-    } else {
-        (PAUSED_OLD, PROXY)
-    };
-    let to = dir.join(to);
+/// Pauses the other loader by renaming its DLL. Its themes and settings stay in place.
+pub fn pause_other(dir: &Path, pause: bool) -> Result<(), String> {
+    let (from, to) = if pause { (dir.join(PROXY), dir.join(PAUSED)) } else { (paused(dir).unwrap_or_default(), dir.join(PROXY)) };
     if to.exists() {
         if !pause {
-            return Err(format!("{PROXY} ist schon vorhanden, Millennium wurde offenbar neu installiert."));
+            return Err(t!("{} already exists, the other theme loader seems to have been installed again.", PROXY));
         }
-        // Eine alte pausierte Fassung nicht überschreiben, sondern beiseitelegen.
+        // Do not overwrite an older paused copy, move it aside.
         let mut n = 1;
         while dir.join(format!("{PAUSED}.{n}")).exists() {
             n += 1;
         }
         std::fs::rename(&to, dir.join(format!("{PAUSED}.{n}"))).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(dir.join(from), to).map_err(|e| format!("Millennium ließ sich nicht umschalten: {e}"))
+    std::fs::rename(from, to).map_err(|e| t!("The other theme loader could not be switched: {}", e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn millennium_pausieren_und_zurueck() {
+    fn pauses_the_other_loader_and_brings_it_back() {
         let d = std::env::temp_dir().join(format!("sidecar-steam-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        assert_eq!(millennium(&d), Millennium::Absent);
-        std::fs::write(d.join(PROXY), b"fremde dll").unwrap();
-        assert_eq!(millennium(&d), Millennium::Absent);
+        assert_eq!(other_loader(&d), OtherLoader::Absent);
+        std::fs::write(d.join(PROXY), b"unrelated dll").unwrap();
+        assert_eq!(other_loader(&d), OtherLoader::Absent);
         std::fs::write(d.join(PROXY), b"xx lib\\Millennium.dll xx").unwrap();
-        assert_eq!(millennium(&d), Millennium::Active);
-        pause_millennium(&d, true).unwrap();
-        assert_eq!(millennium(&d), Millennium::Paused);
-        pause_millennium(&d, false).unwrap();
-        assert_eq!(millennium(&d), Millennium::Active);
-        // Von Sidecar pausiert.
-        std::fs::rename(d.join(PROXY), d.join(PAUSED_OLD)).unwrap();
-        assert_eq!(millennium(&d), Millennium::Paused);
-        pause_millennium(&d, false).unwrap();
-        assert_eq!(millennium(&d), Millennium::Active);
+        assert_eq!(other_loader(&d), OtherLoader::Active);
+        pause_other(&d, true).unwrap();
+        assert_eq!(other_loader(&d), OtherLoader::Paused);
+        pause_other(&d, false).unwrap();
+        assert_eq!(other_loader(&d), OtherLoader::Active);
+        // Paused by an earlier version.
+        std::fs::rename(d.join(PROXY), d.join(crate::migrate::PAUSED[1])).unwrap();
+        assert_eq!(other_loader(&d), OtherLoader::Paused);
+        pause_other(&d, false).unwrap();
+        assert_eq!(other_loader(&d), OtherLoader::Active);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

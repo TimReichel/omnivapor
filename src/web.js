@@ -1,20 +1,20 @@
-// Bereitet eine Shop- oder Community-Seite für Plugins vor. Läuft wie bei einer Browser-Erweiterung in einem
-// abgetrennten Bereich: Plugins sehen und ändern die Seite, die Skripte der Seite kommen aber nicht an die Plugins heran.
+// Prepares a store or community page for plugins. Runs in an isolated world like a browser extension:
+// plugins see and change the page, but the scripts of the page cannot reach the plugins.
 (() => {
   const w = window, at = location;
-  // Dieselbe Regel wie theme::is_web.
+  // The same rule as theme::is_web.
   const allowed = ["https://store.steampowered.com", "https://steamcommunity.com"].includes(at.origin) && !at.href.includes("/login") && !at.href.includes("/checkout");
   if (w.top !== w || !allowed || w.__sidecarWeb) return;
   const until = async (ok) => {
     for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 20));
-    if (!ok()) throw new Error("Millenniums Schnittstelle startet nicht.");
+    if (!ok()) throw new Error("The plugin SDK does not start.");
   };
   const loadSdk = () => {
     $SDK
   };
   const say = (name, e) => {
     console.error("[Omnivapor]", name, e);
-    w.$BINDING?.(JSON.stringify({ sidecar: "fehler", name, text: String(e?.message ?? e) }));
+    w.$BINDING?.(JSON.stringify({ sidecar: "error", name, text: String(e?.message ?? e) }));
   };
   const ready = (async () => {
     await until(() => w.$BINDING);
@@ -23,7 +23,7 @@
     await new w.__sidecarSdk().startBrowser([], [], []);
   })();
   ready.catch(() => {});
-  // Werte der Seite wie g_rgProfileData, die ein Plugin lesen will. Es kommen nur Daten herüber, keine Funktionen.
+  // Values of the page such as g_rgProfileData that a plugin wants to read. Only data comes across, no functions.
   const mirror = (names) => {
     for (const name of names) {
       if (name in w) continue;
@@ -33,9 +33,9 @@
         get: () => {
           let v;
           const on = (e) => (v = e.detail);
-          w.addEventListener("sidecar-wert", on);
-          w.dispatchEvent(new CustomEvent("sidecar-lesen", { detail: name }));
-          w.removeEventListener("sidecar-wert", on);
+          w.addEventListener("omnivapor-value", on);
+          w.dispatchEvent(new CustomEvent("omnivapor-read", { detail: name }));
+          w.removeEventListener("omnivapor-value", on);
           return typeof v === "string" && v ? JSON.parse(v) : undefined;
         },
       });
@@ -63,5 +63,5 @@
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
     },
   };
-  w.addEventListener("unhandledrejection", (e) => say("auf der Webseite", e.reason));
+  w.addEventListener("unhandledrejection", (e) => say("on the web page", e.reason));
 })()

@@ -1,7 +1,7 @@
-//! Führt den Lua-Teil eines Plugins aus. Jedes Plugin läuft in einem eigenen Prozess: Hängt es oder stürzt es ab,
-//! merken weder Steam noch Omnivapor noch die anderen Plugins etwas davon.
+//! Runs the Lua part of a plugin. Every plugin runs in a process of its own: if it hangs or crashes,
+//! neither Steam nor Omnivapor nor the other plugins notice.
 //!
-//! Gesprochen wird in JSON-Zeilen über Ein- und Ausgabe. Die Schnittstelle entspricht der von Millennium.
+//! Both sides talk in lines of JSON over standard input and output.
 use mlua::{Function, IntoLuaMulti, Lua, LuaOptions, MultiValue, StdLib, Table, Value as Lv, Variadic};
 use serde_json::{json, Map, Number, Value};
 use std::cell::RefCell;
@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
-/// Kennzeichnet unsere Zeilen, falls ein Plugin selbst etwas ausgibt.
+/// Marks our lines, in case a plugin prints something itself.
 pub const MARK: char = '\u{1}';
 const DEPTH: usize = 64;
-/// Millennium-Version, deren Schnittstelle nachgebildet ist.
+/// Version of the plugin interface that is implemented here. Plugins ask for it.
 pub const COMPATIBLE: &str = "3.8.0";
-/// Mehr nimmt auch Millennium nicht an.
+/// Larger responses are rejected.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 
 fn send(v: Value) {
@@ -25,7 +25,7 @@ fn send(v: Value) {
     let _ = o.flush();
 }
 
-/// Fragt das Hintergrundprogramm und wartet auf die Antwort. Was dabei sonst eintrifft, kommt danach an die Reihe.
+/// Asks the background program and waits for the answer. Whatever else arrives meanwhile is handled afterwards.
 struct Wire {
     waiting: VecDeque<Value>,
     next: u64,
@@ -71,7 +71,7 @@ fn number(n: f64) -> Value {
 
 fn to_json(v: &Lv, depth: usize) -> Result<Value, String> {
     if depth > DEPTH {
-        return Err("Tabelle ist zu tief verschachtelt".into());
+        return Err("table is nested too deeply".into());
     }
     Ok(match v {
         Lv::Boolean(b) => json!(b),
@@ -87,7 +87,7 @@ fn to_json(v: &Lv, depth: usize) -> Result<Value, String> {
             };
             let max = entries.iter().map(|(k, _)| index(k)).try_fold(0, |m, i| i.map(|i| m.max(i)));
             match max {
-                // Kleine Lücken werden zu null, wie bei cjson.
+                // Small gaps become null, as in cjson.
                 Some(max) if max > 0 && (max <= 10 || max <= entries.len() * 2) => {
                     let mut l = vec![Value::Null; max];
                     for (k, v) in &entries {
@@ -102,7 +102,7 @@ fn to_json(v: &Lv, depth: usize) -> Result<Value, String> {
                             Lv::String(s) => text(s),
                             Lv::Integer(i) => i.to_string(),
                             Lv::Number(n) => number(*n).to_string(),
-                            _ => return Err("Schlüssel muss Text oder Zahl sein".into()),
+                            _ => return Err("key must be a string or a number".into()),
                         };
                         m.insert(k, to_json(v, depth + 1)?);
                     }
@@ -111,7 +111,7 @@ fn to_json(v: &Lv, depth: usize) -> Result<Value, String> {
             }
         }
         Lv::Nil | Lv::LightUserData(_) => Value::Null,
-        other => return Err(format!("{} lässt sich nicht als JSON schreiben", other.type_name())),
+        other => return Err(format!("cannot write {} as JSON", other.type_name())),
     })
 }
 
@@ -138,7 +138,7 @@ fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<Lv> {
     })
 }
 
-/// Rückgabe nach Lua-Art: Wert, oder nil und Fehlertext.
+/// Returns the Lua way: a value, or nil and an error message.
 fn pair<T: IntoLuaMulti>(lua: &Lua, r: Result<T, impl ToString>) -> mlua::Result<MultiValue> {
     match r {
         Ok(v) => v.into_lua_multi(lua),
@@ -266,7 +266,7 @@ fn files(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "canonical",
         lua.create_function(|lua, p: mlua::String| {
-            // Windows stellt \\?\ voran, das können viele Programme nicht lesen.
+            // Windows puts \\?\ in front, which many programs cannot read.
             pair(lua, std::fs::canonicalize(text(&p)).map(|p| shown(&p).trim_start_matches(r"\\?\").to_string()))
         })?,
     )?;
@@ -285,7 +285,7 @@ fn files(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "space_info",
         lua.create_function(|lua, p: mlua::String| {
-            let Some((all, free, usable)) = space(&text(&p)) else { return pair::<Lv>(lua, Err("Laufwerk nicht lesbar")) };
+            let Some((all, free, usable)) = space(&text(&p)) else { return pair::<Lv>(lua, Err("drive cannot be read")) };
             let t = lua.create_table()?;
             t.set("capacity", all)?;
             t.set("free", free)?;
@@ -301,7 +301,7 @@ fn space(p: &str) -> Option<(f64, f64, f64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let w: Vec<u16> = p.encode_utf16().chain([0]).collect();
     let (mut usable, mut all, mut free) = (0u64, 0u64, 0u64);
-    // SAFETY: w ist nullterminiert, die drei Ziele leben bis nach dem Aufruf.
+    // SAFETY: w is null-terminated, and the three targets outlive the call.
     let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut usable, &mut all, &mut free) };
     (ok != 0).then_some((all as f64, free as f64, usable as f64))
 }
@@ -313,7 +313,7 @@ fn space(_: &str) -> Option<(f64, f64, f64)> {
 fn walk(p: &Path, depth: usize, deep: bool) -> std::io::Result<Vec<(std::fs::DirEntry, usize)>> {
     let mut out = Vec::new();
     for e in p.read_dir()?.flatten() {
-        // Verknüpfungen werden nicht verfolgt, sonst drohen Schleifen.
+        // Links are not followed, otherwise there could be loops.
         let sub = (deep && depth < DEPTH && e.file_type().is_ok_and(|k| k.is_dir())).then(|| e.path());
         out.push((e, depth));
         if let Some(s) = sub {
@@ -328,7 +328,7 @@ fn copy(a: &Path, b: &Path, deep: bool) -> std::io::Result<()> {
         return std::fs::copy(a, b).map(|_| ());
     }
     if b.starts_with(a) {
-        return Err(std::io::Error::other("Ziel liegt in der Quelle"));
+        return Err(std::io::Error::other("target is inside the source"));
     }
     std::fs::create_dir_all(b)?;
     for e in a.read_dir()?.flatten() {
@@ -483,7 +483,7 @@ fn regex(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "replace",
         lua.create_function(move |lua, (s, p, n): (mlua::String, mlua::String, mlua::String)| {
-            // $1a meint in ECMAScript Gruppe 1 und dann a, in Rust eine Gruppe namens 1a.
+            // In ECMAScript $1a means group 1 followed by a, in Rust a group named 1a.
             let n = Regex::new(r"\$(\d+)").map(|r| r.replace_all(&text(&n), "$${$1}").replace("$&", "${0}")).unwrap_or_default();
             pair(lua, make(&p).map(|r| r.replace_all(&text(&s), n.as_str()).into_owned()))
         })?,
@@ -508,7 +508,7 @@ fn regex(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
-/// Bausteine für `lua.lua`, das daraus utils und datetime zusammensetzt.
+/// Building blocks for `lua.lua`, which turns them into utils and datetime.
 fn native(lua: &Lua) -> mlua::Result<Table> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let t = lua.create_table()?;
@@ -538,7 +538,7 @@ fn native(lua: &Lua) -> mlua::Result<Table> {
         if k.is_empty() || k.contains(['=', '\0']) {
             return Ok(false);
         }
-        // SAFETY: Dieser Prozess hat nur einen Thread, der Umgebungsvariablen benutzt.
+        // SAFETY: This process has only one thread that uses environment variables.
         unsafe { std::env::set_var(k, text(&v)) };
         Ok(true)
     })?)?;
@@ -568,7 +568,7 @@ fn decode(lua: &Lua, s: mlua::String) -> mlua::Result<Lv> {
     to_lua(lua, &v)
 }
 
-/// Kurze Meldung ohne Aufrufliste.
+/// Short message without a stack trace.
 fn plain(e: &mlua::Error) -> String {
     match e {
         mlua::Error::CallbackError { cause, .. } => plain(cause),
@@ -599,7 +599,7 @@ fn setup(lua: &Lua, wire: &Rc<RefCell<Wire>>, name: &str, backend: &Path, steam:
     json_lib.set("decode", lua.create_function(decode)?)?;
     json_lib.set("null", Lv::NULL)?;
     let dir = backend.to_path_buf();
-    // Lädt Module selbst, weil Lua unter Windows an Pfaden mit Umlauten scheitert.
+    // Loads modules itself, because Lua on Windows fails on paths with non-ASCII characters.
     let find = lua.create_function(move |lua, m: mlua::String| {
         let rel = text(&m).replace('.', "/");
         for f in [dir.join(format!("{rel}.lua")), dir.join(&rel).join("init.lua")] {
@@ -607,9 +607,9 @@ fn setup(lua: &Lua, wire: &Rc<RefCell<Wire>>, name: &str, backend: &Path, steam:
                 return Ok(Lv::Function(lua.load(src).set_name(format!("@{}", shown(&f))).into_function()?));
             }
         }
-        Ok(Lv::String(lua.create_string(format!("\n\tkein Modul '{rel}' im Plugin"))?))
+        Ok(Lv::String(lua.create_string(format!("\n\tno module '{rel}' in the plugin"))?))
     })?;
-    lua.load(include_str!("lua.lua")).set_name("=sidecar").call::<()>((
+    lua.load(include_str!("lua.lua")).set_name("=omnivapor").call::<()>((
         lua.create_table_from([
             ("json", Lv::Table(json_lib)),
             ("fs", Lv::Table(files(lua)?)),
@@ -626,18 +626,18 @@ fn setup(lua: &Lua, wire: &Rc<RefCell<Wire>>, name: &str, backend: &Path, steam:
 }
 
 fn call(lua: &Lua, m: &Value) -> Result<Value, String> {
-    let name = m["method"].as_str().ok_or("Methode fehlt")?;
+    let name = m["method"].as_str().ok_or("method is missing")?;
     let g = lua.globals();
     let mut args: Vec<Lv> = Vec::new();
     let f: Function = match name.split_once(':') {
         Some((t, f)) => {
-            let t: Table = g.get(t).map_err(|_| format!("Tabelle nicht gefunden: {t}"))?;
+            let t: Table = g.get(t).map_err(|_| format!("table not found: {t}"))?;
             args.push(Lv::Table(t.clone()));
-            t.get(f).map_err(|_| format!("Methode nicht gefunden: {name}"))?
+            t.get(f).map_err(|_| format!("method not found: {name}"))?
         }
-        None => g.get(name).map_err(|_| format!("Funktion nicht gefunden: {name}"))?,
+        None => g.get(name).map_err(|_| format!("function not found: {name}"))?,
     };
-    // Millennium sortiert benannte Argumente nach dem Alphabet und übergibt sie der Reihe nach. Plugins verlassen sich darauf.
+    // Named arguments are sorted alphabetically and passed in that order. Plugins rely on it.
     let list: Vec<&Value> = match &m["args"] {
         Value::Array(l) => l.iter().collect(),
         Value::Object(o) => {
@@ -653,16 +653,16 @@ fn call(lua: &Lua, m: &Value) -> Result<Value, String> {
     let r: Lv = f.call(MultiValue::from_iter(args)).map_err(|e| plain(&e))?;
     match r {
         Lv::Table(_) | Lv::Boolean(_) | Lv::String(_) => to_json(&r, 0),
-        // Zahlen kommen bei Millennium als Text an.
+        // Plugins expect numbers as text.
         Lv::Integer(_) | Lv::Number(_) => Ok(json!(to_json(&r, 0)?.to_string())),
         _ => Ok(Value::Null),
     }
 }
 
-/// Einstieg des Plugin-Prozesses.
+/// Entry point of the plugin process.
 pub fn run(name: &str, backend: &Path, steam: &str) {
     let wire = Rc::new(RefCell::new(Wire { waiting: VecDeque::new(), next: 0 }));
-    // SAFETY: Plugins dürfen wie bei Millennium auch ffi und debug benutzen.
+    // SAFETY: Plugins are allowed to use ffi and debug.
     let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
     let start = || -> mlua::Result<Table> {
         setup(&lua, &wire, name, backend, steam)?;
@@ -670,7 +670,7 @@ pub fn run(name: &str, backend: &Path, steam: &str) {
         let src = std::fs::read(&main).map_err(|e| mlua::Error::runtime(format!("{}: {e}", shown(&main))))?;
         match lua.load(src).set_name(format!("@{}", shown(&main))).eval::<Lv>()? {
             Lv::Table(t) => Ok(t),
-            _ => Err(mlua::Error::runtime("main.lua gibt keine Tabelle zurück")),
+            _ => Err(mlua::Error::runtime("main.lua does not return a table")),
         }
     };
     let plugin = match start() {
@@ -701,7 +701,7 @@ pub fn run(name: &str, backend: &Path, steam: &str) {
             }
             Some("frontend_loaded") => event("on_frontend_loaded"),
             Some("config") => {
-                if let (Ok(f), Ok(v)) = (lua.globals().get::<Function>("__sidecar_config"), to_lua(&lua, &m["value"])) {
+                if let (Ok(f), Ok(v)) = (lua.globals().get::<Function>("__omnivapor_config"), to_lua(&lua, &m["value"])) {
                     if let Err(e) = f.call::<()>((m["key"].as_str().unwrap_or_default(), v)) {
                         send(json!({"log": plain(&e), "level": "error"}));
                     }
@@ -719,22 +719,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn module_verhalten_sich_wie_bei_millennium() {
-        let d = std::env::temp_dir().join(format!("sidecar-lua-ä-{}", std::process::id()));
+    fn modules_behave_as_plugins_expect() {
+        let d = std::env::temp_dir().join(format!("omnivapor-lua-ä-{}", std::process::id()));
         std::fs::create_dir_all(d.join("sub")).unwrap();
         std::fs::write(d.join("mod.lua"), "return {x = 7}").unwrap();
-        std::fs::write(d.join("json.lua"), "error('falsches Modul')").unwrap();
+        std::fs::write(d.join("json.lua"), "error('wrong module')").unwrap();
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
         let wire = Rc::new(RefCell::new(Wire { waiting: VecDeque::new(), next: 0 }));
         setup(&lua, &wire, "test", &d, "/steam").unwrap();
         lua.load(include_str!("../test/module.lua")).exec().unwrap();
-        // Reihenfolge der Argumente: alphabetisch nach Namen.
+        // Order of the arguments: alphabetical by name.
         lua.load("function F(a, b) return a .. b end T = {} function T:m(x) return {x, self == T} end function N() return 5 end").exec().unwrap();
         let run = |m: Value| call(&lua, &m);
         assert_eq!(run(json!({"method": "F", "args": {"z": "2", "a": "1"}})).unwrap(), "12");
         assert_eq!(run(json!({"method": "T:m", "args": [3]})).unwrap(), json!([3, true]));
         assert_eq!(run(json!({"method": "N"})).unwrap(), "5");
-        assert!(run(json!({"method": "fehlt"})).is_err());
+        assert!(run(json!({"method": "missing"})).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

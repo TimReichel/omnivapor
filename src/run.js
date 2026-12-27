@@ -13,7 +13,7 @@
     return cache[id].done.then(() => cache[id].exports);
   };
   (async () => {
-    // Die Skripte erwarten React im Hauptkontext. Darauf kurz warten, aber nicht ewig.
+    // The scripts expect React in the main context. Wait for it briefly, but not forever.
     let shared = null;
     try { shared = w.opener; void shared?.document; } catch { shared = null; }
     for (let i = 0; shared && !shared.__sidecar && i < 50; i++) await new Promise((r) => setTimeout(r, 200));

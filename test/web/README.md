@@ -1,0 +1,1 @@
+Checks plugins on mock store and community pages. `real.js` serves Steam's real interface files and the test pages, `start.sh` starts everything and `full.sh` goes through the cases. `probe` is a plugin only for this test. `bundle.mjs <source> <target>` builds the web part of someone else's plugin without its dependencies. Adjust the paths below `/tmp`.

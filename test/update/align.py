@@ -18,7 +18,7 @@ def rules(css,mode):
         if s.startswith('@') and not s.startswith('@keyframes'): continue
         cl=[c for c in C.findall(s) if hashed(c)]
         sk=re.sub(r'\s*([>+~,])\s*',r'\1',C.sub(lambda m:'.?' if hashed(m[1]) else m[0],s))
-        if mode=='voll': b='|'.join(sorted(re.sub(r'\s+','',x) for x in d))
+        if mode=='full': b='|'.join(sorted(re.sub(r'\s+','',x) for x in d))
         else: b='|'.join(sorted({re.sub(r'^-(webkit|moz|ms)-','',x.split(':')[0].strip()).split('-')[0] for x in d}))
         res.append((sk+'{'+b,cl))
     return res
@@ -57,11 +57,11 @@ def match(a,b,k):
 if __name__=='__main__':
     T=json.load(open('/root/omnivapor/data/classmap.json'))['map']
     for x,y,truth in(('11255874','11362878',None),('11229305','11255874',T),('11162179','11229305',None)):
-        for mode in('voll','grob'):
+        for mode in('full','coarse'):
             A,B=seq(x,mode),seq(y,mode)
             ca={c for _,l in A for c in l};cb={c for _,l in B for c in l}
             for k in(1,2,4):
                 M=match(A,B,k)
                 if truth: tot=[c for c in ca if c in truth and truth[c] in cb];ok=sum(M.get(c)==truth[c] for c in tot);bad=sum(c in M and M[c]!=truth[c] for c in tot)
                 else: tot=ca&cb;ok=sum(M.get(c)==c for c in tot);bad=sum(c in M and M[c]!=c for c in tot)
-                print(x,y,mode,'k',k,'regeln',len(A),len(B),'pruefbar',len(tot),'richtig',ok,'falsch',bad,'gesamt',len(M))
+                print(x,y,mode,'k',k,'rules',len(A),len(B),'checkable',len(tot),'right',ok,'wrong',bad,'total',len(M))

@@ -1,4 +1,4 @@
-//! Plugins im Millennium-Format: finden, ihren Lua-Teil starten und Aufrufe zwischen Oberfläche und Lua vermitteln.
+//! Finds plugins, starts their Lua parts and passes calls between the interface and Lua.
 use crate::css::ClassMap;
 use crate::lua::MARK;
 use serde_json::{json, Map, Value};
@@ -10,14 +10,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-/// Über diese Funktion ruft Millenniums SDK das Backend.
+/// The plugin SDK calls the backend through this function.
 pub const BINDING: &str = "__private_millennium_ffi_do_not_use__";
 const RESPOND: &str = "window.MILLENNIUM_PRIVATE_INTERNAL_FOREIGN_FUNCTION_INTERFACE_DO_NOT_USE?.__handleResponse";
-/// Abgetrennter Bereich auf Webseiten, in dem Plugins laufen.
+/// Isolated world on web pages in which plugins run.
 pub const WORLD: &str = "sidecar";
-/// Gibt Plugins auf Nachfrage Daten der Seite, siehe web.js.
-pub const MIRROR: &str = r#"(()=>{if(window.top!==window)return;addEventListener("sidecar-lesen",e=>{let t;try{t=JSON.stringify(window[e.detail])}catch{}dispatchEvent(new CustomEvent("sidecar-wert",{detail:t??""}))})})()"#;
-/// So oft wird ein abgestürzter Lua-Teil neu gestartet.
+/// Hands plugins data of the page on request, see web.js.
+pub const MIRROR: &str = r#"(()=>{if(window.top!==window)return;addEventListener("omnivapor-read",e=>{let t;try{t=JSON.stringify(window[e.detail])}catch{}dispatchEvent(new CustomEvent("omnivapor-value",{detail:t??""}))})})()"#;
+/// How often a crashed Lua part is restarted.
 const RETRIES: u32 = 3;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -28,8 +28,21 @@ pub struct Plugin {
     pub version: String,
     pub dir: PathBuf,
     backend: Option<PathBuf>,
-    /// Warum das Plugin nicht laufen kann.
+    /// Why the plugin cannot run.
     pub problem: Option<String>,
+}
+
+/// A finished script of the plugin, in one of the two folders plugins use for that.
+fn built(dir: &Path, file: &str) -> Option<PathBuf> {
+    [".millennium/Dist", "dist"].iter().map(|d| dir.join(d).join(file)).find(|p| p.is_file())
+}
+
+/// Opens a plugin's settings page. The script returns "open" or a reason why it did not work.
+pub fn panel_script(id: &str) -> String {
+    include_str!("panel.js")
+        .replace("$NAME", &json!(id).to_string())
+        .replace("$BROKEN", &json!(t!("This plugin's settings cannot be shown:")).to_string())
+        .replace("$CLOSE", &json!(t!("Close")).to_string())
 }
 
 impl Plugin {
@@ -43,15 +56,15 @@ impl Plugin {
         let wants = data["useBackend"].as_bool().unwrap_or(true);
         let safe = id.len() < 100 && id.chars().all(|c| c.is_alphanumeric() || "-_. ".contains(c)) && !id.starts_with('.');
         let problem = if data.is_null() {
-            Some("plugin.json ist fehlerhaft".to_string())
+            Some(t!("plugin.json is invalid").to_string())
         } else if !safe {
-            Some("ungültiger Name in plugin.json".into())
-        } else if !dir.join(".millennium").join("Dist").join("index.js").is_file() {
-            Some("die fertige Datei .millennium/Dist/index.js fehlt".into())
+            Some(t!("invalid name in plugin.json").into())
+        } else if built(dir, "index.js").is_none() {
+            Some(t!("the built file dist/index.js is missing").into())
         } else if wants && data["backendType"] != "lua" {
-            Some("es braucht Python, das unterstützt auch Millennium nicht mehr".into())
+            Some(t!("it needs Python, which is not supported").into())
         } else if wants && !dir.join(folder).join("main.lua").is_file() {
-            Some("der Lua-Teil main.lua fehlt".into())
+            Some(t!("the Lua part main.lua is missing").into())
         } else {
             None
         };
@@ -66,18 +79,18 @@ impl Plugin {
         })
     }
 
-    /// Der Teil für Shop- und Community-Seiten, falls das Plugin einen hat.
+    /// The part for store and community pages, if the plugin has one.
     fn web(&self) -> Option<Piece> {
-        let raw = std::fs::read(self.dir.join(".millennium").join("Dist").join("webkit.js")).ok()?;
+        let raw = std::fs::read(built(&self.dir, "webkit.js")?).ok()?;
         Some(piece(&self.id, "", &String::from_utf8_lossy(&raw)))
     }
 
-    /// Kennung samt Inhalt, damit ein geändertes Plugin neu geladen wird, und das Skript für Steams Oberfläche.
+    /// Identifier including the content, so that a changed plugin is loaded again, and the script for Steam's interface.
     pub fn script(&self, map: &ClassMap) -> Option<(String, String)> {
-        let raw = std::fs::read(self.dir.join(".millennium").join("Dist").join("index.js")).ok()?;
-        // Manche Plugins enthalten alte Klassennamen fest im Code.
+        let raw = std::fs::read(built(&self.dir, "index.js")?).ok()?;
+        // Some plugins have old class names hard-coded.
         let mut code = map.rewrite_js(&String::from_utf8_lossy(&raw));
-        // Kleine Korrekturen für Plugins, die mit der aktuellen Steam-Oberfläche nicht mehr zurechtkommen.
+        // Small fixes for plugins that can no longer cope with the current Steam interface.
         let fixes: Value = serde_json::from_str(include_str!("../data/plugin-fixes.json")).unwrap_or_default();
         for f in fixes[&self.id].as_array().into_iter().flatten() {
             if let (Some(old), Some(new)) = (f[0].as_str(), f[1].as_str()) {
@@ -92,21 +105,21 @@ impl Plugin {
     }
 }
 
-/// Kennung und Skript.
+/// Identifier and script.
 pub type Piece = (String, String);
 
 fn piece(plugin: &str, pattern: &str, code: &str) -> Piece {
     let mut h = DefaultHasher::new();
     (pattern, code).hash(&mut h);
     let key = format!("{plugin}@{:016x}", h.finish());
-    // Diese Namen vergibt Steam für Daten seiner Webseiten.
-    let globals = fancy_regex::Regex::new(r"\bg_[A-Za-z]\w{2,60}").expect("Muster");
+    // Steam uses these names for the data of its web pages.
+    let globals = fancy_regex::Regex::new(r"\bg_[A-Za-z]\w{2,60}").expect("valid pattern");
     let names: std::collections::BTreeSet<&str> = globals.find_iter(code).flatten().map(|m| m.as_str()).collect();
     let js = format!("window.__sidecarWeb?.run({},{},{},{},async()=>{{\"use strict\";\n{code}\n}})", json!(key), json!(plugin), json!(pattern), json!(names));
     (key, js)
 }
 
-/// Eine Datei, die ein Plugin aus Lua heraus für Webseiten angemeldet hat.
+/// A file that a plugin has registered for web pages from Lua.
 #[derive(PartialEq)]
 struct Module {
     plugin: String,
@@ -151,7 +164,7 @@ enum Event {
 struct Host {
     child: Child,
     input: Sender<Value>,
-    /// Unterscheidet Nachrichten eines abgelösten Prozesses.
+    /// Tells messages of a replaced process apart.
     run: u64,
 }
 
@@ -166,8 +179,8 @@ impl Host {
             c.creation_flags(0x0800_0000);
         }
         let mut child = c.spawn()?;
-        let (mut stdin, stdout) = (child.stdin.take().expect("Eingabe"), child.stdout.take().expect("Ausgabe"));
-        // Eigener Thread, weil ein beschäftigtes Plugin seine Eingabe nicht liest und Omnivapor nicht warten darf.
+        let (mut stdin, stdout) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
+        // A thread of its own, because a busy plugin does not read its input and Omnivapor must not wait.
         let (input, rx) = channel::<Value>();
         std::thread::spawn(move || {
             for v in rx {
@@ -194,21 +207,21 @@ impl Host {
     }
 }
 
-/// Millenniums Schnittstelle. Eine eigene Fassung im Einstellungsordner geht vor.
+/// The plugin SDK. A copy in the settings folder takes precedence.
 pub fn sdk(store: &Path) -> String {
     std::fs::read_to_string(store.join("sdk.js")).unwrap_or_else(|_| include_str!("../data/sdk.js").into())
 }
 
-/// Woher ein Aufruf kam: Sitzung und Bereich einer Webseite, oder None für Steams eigene Oberfläche.
+/// Where a call came from: session and world of a web page, or None for Steam's own interface.
 pub type Origin = Option<(String, u64)>;
 
-/// Was der Motor in Steam ausführen soll.
+/// What the engine should run in Steam.
 pub enum Task {
-    /// Nur ausführen.
+    /// Just run it.
     Eval(String),
-    /// Dort ausführen, wo der Aufruf herkam.
+    /// Run it where the call came from.
     Reply(Origin, String),
-    /// Ausführen und das Ergebnis mit `answer` zurückgeben.
+    /// Run it and return the result with `answer`.
     Front { plugin: String, run: u64, ask: u64, js: String },
     Say(String),
 }
@@ -217,11 +230,11 @@ pub struct Plugins {
     active: Vec<Plugin>,
     hosts: HashMap<String, Host>,
     crashes: HashMap<String, u32>,
-    /// Offene Aufrufe: Nummer -> (Plugin, Herkunft, Nummer dort).
+    /// Open calls: number -> (plugin, origin, number there).
     calls: HashMap<u64, (String, Origin, u64)>,
-    /// Aus Lua angemeldete Dateien für Webseiten.
+    /// Files for web pages registered from Lua.
     modules: HashMap<u64, Module>,
-    /// Steigt, wenn sich `web` geändert hat.
+    /// Goes up when `web` has changed.
     pub web_revision: u64,
     next: u64,
     tx: Sender<(String, u64, Event)>,
@@ -247,7 +260,7 @@ impl Plugins {
             next: 0,
             tx,
             rx,
-            store: store.join("plugin-daten"),
+            store: store.join("plugin-data"),
             steam: steam.to_path_buf(),
         }
     }
@@ -256,7 +269,7 @@ impl Plugins {
         &self.active
     }
 
-    /// Alles, was auf Shop- und Community-Seiten laufen soll.
+    /// Everything that should run on store and community pages.
     pub fn web(&self) -> Vec<Piece> {
         let mut own: Vec<(&u64, &Module)> = self.modules.iter().collect();
         own.sort_by_key(|(id, _)| **id);
@@ -269,11 +282,11 @@ impl Plugins {
     }
 
     fn add_module(&mut self, plugin: &str, d: &Value) -> Result<Value, String> {
-        let given = d["path"].as_str().filter(|p| !p.is_empty()).ok_or("Pfad fehlt")?;
+        let given = d["path"].as_str().filter(|p| !p.is_empty()).ok_or("path is missing")?;
         let own = self.active.iter().find(|p| p.id == plugin).map(|p| p.dir.join(given));
-        // Wie bei Millennium zählt der Pfad ab Steams Ordner „steamui“.
+        // Plugins give the path relative to Steam's folder "steamui".
         let path = Some(self.steam.join("steamui").join(given)).filter(|p| p.is_file()).or(own).filter(|p| p.is_file());
-        let path = path.ok_or_else(|| format!("{given} wurde nicht gefunden"))?;
+        let path = path.ok_or_else(|| format!("{given} was not found"))?;
         let pattern = d["pattern"].as_str().unwrap_or(".*").to_string();
         let m = Module { plugin: plugin.into(), css: d["css"] == true, path, pattern };
         if let Some((id, _)) = self.modules.iter().find(|(_, o)| **o == m) {
@@ -292,7 +305,7 @@ impl Plugins {
         true
     }
 
-    /// Gleicht die laufenden Lua-Teile mit der Auswahl ab.
+    /// Brings the running Lua parts in line with the selection.
     pub fn set(&mut self, wanted: Vec<Plugin>) -> Vec<Task> {
         let keep: HashSet<&str> = wanted.iter().map(|p| p.id.as_str()).collect();
         let gone: Vec<String> = self.hosts.keys().filter(|k| !keep.contains(k.as_str())).cloned().collect();
@@ -313,7 +326,7 @@ impl Plugins {
                 self.hosts.insert(p.id.clone(), h);
                 None
             }
-            Err(e) => Some(Task::Say(format!("Plugin {}: Lua-Teil startet nicht: {e}", p.name))),
+            Err(e) => Some(Task::Say(t!("Plugin {}: Lua part does not start: {}", p.name, e))),
         }
     }
 
@@ -322,7 +335,7 @@ impl Plugins {
         for h in &old {
             let _ = h.input.send(json!({"do": "quit"}));
         }
-        // Kurz Zeit zum Aufräumen lassen, dann beenden.
+        // Leave a moment for cleaning up, then end it.
         let end = Instant::now() + Duration::from_millis(600);
         while Instant::now() < end && old.iter_mut().any(|h| matches!(h.child.try_wait(), Ok(None))) {
             std::thread::sleep(Duration::from_millis(20));
@@ -342,10 +355,10 @@ impl Plugins {
         read.and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
     }
 
-    /// Einstellungen eines Plugins lesen oder ändern. Die andere Seite erfährt von Änderungen.
+    /// Reads or changes a plugin's settings. The other side is told about changes.
     fn config(&mut self, plugin: &str, what: &str, args: &Value, from_lua: bool, out: &mut Vec<Task>) -> Result<Value, String> {
         if !self.active.iter().any(|p| p.id == plugin) {
-            return Err("Plugin ist nicht aktiv".into());
+            return Err("plugin is not active".into());
         }
         let mut all = self.data(plugin);
         let key = args["key"].as_str().unwrap_or_default().to_string();
@@ -381,28 +394,28 @@ impl Plugins {
         Ok(json!({"success": true}))
     }
 
-    /// Ein Aufruf aus Steams Oberfläche oder von einem Plugin auf einer Webseite.
+    /// A call from Steam's interface or from a plugin on a web page.
     pub fn called(&mut self, from: Origin, payload: &str) -> Vec<Task> {
         let mut out = Vec::new();
         let Ok(m) = serde_json::from_str::<Value>(payload) else { return out };
         if let Some(kind) = m["sidecar"].as_str() {
             let name = self.title(m["name"].as_str().unwrap_or_default());
             let text: String = m["text"].as_str().unwrap_or_default().chars().take(300).collect();
-            out.push(Task::Say(if kind == "geladen" { format!("Plugin {name} ist geladen.") } else { format!("Plugin {name}: {}", text.lines().next().unwrap_or_default()) }));
+            out.push(Task::Say(if kind == "loaded" { t!("Plugin {} is loaded.", name) } else { format!("Plugin {name}: {}", crate::lang::text(text.lines().next().unwrap_or_default())) }));
             return out;
         }
         let Some(call) = m["call_id"].as_u64() else { return out };
         let d = &m["data"];
         let plugin = d["pluginName"].as_str().unwrap_or_default().to_string();
         match m["id"].as_u64() {
-            // Millenniums eigene Aufrufe beim Start auf Webseiten: Systemfarben und eigenes CSS gibt es hier nicht.
+            // The SDK's own calls at startup on web pages: system colours and custom CSS do not exist here.
             Some(0) if plugin == "core" => {
                 let value = if d["methodName"] == "Core_GetSystemColors" { json!({}) } else { json!("") };
                 out.push(response(&from, call, true, value));
             }
             Some(0) => {
                 let Some(h) = self.hosts.get(&plugin) else {
-                    out.push(response(&from, call, false, json!(format!("Der Lua-Teil von {plugin} läuft nicht"))));
+                    out.push(response(&from, call, false, json!(format!("the Lua part of {plugin} is not running"))));
                     return out;
                 };
                 self.next += 1;
@@ -415,7 +428,7 @@ impl Plugins {
                 }
                 out.push(response(&from, call, true, Value::Null));
             }
-            Some(2) if from.is_some() => out.push(response(&from, call, false, json!("auf Webseiten nicht verfügbar"))),
+            Some(2) if from.is_some() => out.push(response(&from, call, false, json!("not available on web pages"))),
             Some(2) => {
                 let js = frontend(&plugin, d["methodName"].as_str().unwrap_or_default(), &d["argumentList"]);
                 out.push(Task::Eval(format!(
@@ -433,7 +446,7 @@ impl Plugins {
         out
     }
 
-    /// Antwort der Oberfläche auf einen Aufruf aus Lua.
+    /// Answer of the interface to a call from Lua.
     pub fn answer(&self, plugin: &str, run: u64, ask: u64, r: Result<Value, String>) {
         if let Some(h) = self.hosts.get(plugin).filter(|h| h.run == run) {
             let ok = r.is_ok();
@@ -441,7 +454,7 @@ impl Plugins {
         }
     }
 
-    /// Verarbeitet, was die Lua-Teile inzwischen geschickt haben.
+    /// Handles what the Lua parts have sent in the meantime.
     pub fn poll(&mut self) -> Vec<Task> {
         let mut out = Vec::new();
         while let Ok((id, run, e)) = self.rx.try_recv() {
@@ -459,7 +472,7 @@ impl Plugins {
     fn line(&mut self, id: &str, run: u64, v: Value, out: &mut Vec<Task>) {
         if let Some((_, from, call)) = v["id"].as_u64().and_then(|n| self.calls.remove(&n)) {
             let value = match &v["value"] {
-                // Text, der selbst JSON ist, wird wie bei Millennium ausgepackt.
+                // Text that is JSON itself gets unpacked. Plugins rely on it.
                 Value::String(s) if v["ok"] == true => serde_json::from_str(s).unwrap_or_else(|_| v["value"].clone()),
                 x => x.clone(),
             };
@@ -468,12 +481,12 @@ impl Plugins {
             }
             out.push(response(&from, call, v["ok"] == true, value));
         } else if let Some(t) = v["log"].as_str() {
-            // Gewöhnliche Meldungen gehören nicht ins Protokoll, dort sollen Probleme auffallen.
+            // Ordinary messages do not belong in the log, problems should stand out there.
             if v["level"] != "info" {
                 out.push(Task::Say(format!("Plugin {}: {}", self.title(id), t.chars().take(300).collect::<String>())));
             }
         } else if let Some(t) = v["failed"].as_str() {
-            out.push(Task::Say(format!("Plugin {}: Lua-Teil ist fehlerhaft: {t}", self.title(id))));
+            out.push(Task::Say(t!("Plugin {}: error in the Lua part: {}", self.title(id), t)));
             self.crashes.insert(id.into(), RETRIES);
         } else if let Some(ask) = v["ask"].as_u64() {
             let d = &v["data"];
@@ -515,7 +528,7 @@ impl Plugins {
             }
             return;
         }
-        out.push(Task::Say(format!("Plugin {name}: Lua-Teil ist abgestürzt und wird neu gestartet.")));
+        out.push(Task::Say(t!("Plugin {}: the Lua part crashed and is being restarted.", name)));
         if let Some(p) = self.active.iter().find(|p| p.id == id).cloned() {
             out.extend(self.start(&p));
             if let Some(h) = self.hosts.get(id) {
@@ -532,7 +545,7 @@ impl Drop for Plugins {
     }
 }
 
-/// Rumpf, der eine vom Plugin freigegebene Funktion aufruft.
+/// Body that calls a function the plugin has exposed.
 fn frontend(plugin: &str, method: &str, args: &Value) -> String {
     let args: Vec<String> = match args {
         Value::Array(l) => l.iter().map(Value::to_string).collect(),
@@ -552,8 +565,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn findet_plugins_und_nennt_gruende() {
-        let d = std::env::temp_dir().join(format!("sidecar-plugin-{}", std::process::id()));
+    fn finds_plugins_and_names_problems() {
+        let d = std::env::temp_dir().join(format!("omnivapor-plugin-{}", std::process::id()));
         let make = |n: &str, j: &str, files: &[&str]| {
             for f in files {
                 let p = d.join(n).join(f);
@@ -564,45 +577,45 @@ mod tests {
             std::fs::write(d.join(n).join("plugin.json"), j).unwrap();
         };
         let js = ".millennium/Dist/index.js";
-        make("a", r#"{"name":"gut","backendType":"lua"}"#, &[js, "backend/main.lua"]);
-        make("b", r#"{"name":"alt"}"#, &[js]);
-        make("c", r#"{"name":"../böse","useBackend":false}"#, &[js]);
-        make("d", r#"{"name":"nur-js","useBackend":false}"#, &[js]);
-        make("e", r#"{"name":"leer","useBackend":false}"#, &[]);
+        make("a", r#"{"name":"good","backendType":"lua"}"#, &[js, "backend/main.lua"]);
+        make("b", r#"{"name":"old"}"#, &[js]);
+        make("c", r#"{"name":"../evil","useBackend":false}"#, &[js]);
+        make("d", r#"{"name":"js-only","useBackend":false}"#, &["dist/index.js"]);
+        make("e", r#"{"name":"empty","useBackend":false}"#, &[]);
         let l = list(&[d.clone(), d.clone()]);
         let ok: Vec<&str> = l.iter().filter(|p| p.problem.is_none()).map(|p| p.id.as_str()).collect();
-        assert_eq!(ok, ["gut", "nur-js"]);
+        assert_eq!(ok, ["good", "js-only"]);
         assert_eq!(l.len(), 5);
         std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
-    fn dateien_fuer_webseiten() {
-        let d = std::env::temp_dir().join(format!("sidecar-web-{}", std::process::id()));
+    fn files_for_web_pages() {
+        let d = std::env::temp_dir().join(format!("omnivapor-web-{}", std::process::id()));
         let own = d.join("plugins").join("a");
         std::fs::create_dir_all(own.join(".millennium/Dist")).unwrap();
         std::fs::write(own.join("plugin.json"), r#"{"name":"a","useBackend":false}"#).unwrap();
         std::fs::write(own.join(".millennium/Dist/index.js"), "").unwrap();
         let mut p = Plugins::new(&d, &d);
         p.set(list(&[d.join("plugins")]));
-        assert!(p.web().is_empty(), "ohne Webteil bleibt jede Seite unberührt");
+        assert!(p.web().is_empty(), "without a web part every page stays untouched");
 
         std::fs::write(own.join(".millennium/Dist/webkit.js"), "f(window.g_rgProfileData)").unwrap();
         std::fs::write(own.join("x.css"), "a{}").unwrap();
         let before = p.web_revision;
         let id = p.add_module("a", &json!({"css": true, "path": "x.css"})).unwrap();
-        assert_eq!(p.add_module("a", &json!({"css": true, "path": "x.css"})).unwrap(), id, "nach einem Neustart nicht doppelt");
-        assert!(p.web_revision > before && p.add_module("a", &json!({"path": "fehlt.js"})).is_err());
+        assert_eq!(p.add_module("a", &json!({"css": true, "path": "x.css"})).unwrap(), id, "not twice after a restart");
+        assert!(p.web_revision > before && p.add_module("a", &json!({"path": "missing.js"})).is_err());
         let web = p.web();
         assert_eq!(web.len(), 3);
         assert!(web[1].1.contains(r#"["g_rgProfileData"]"#));
-        assert!(!p.remove_module("b", id.as_u64()), "fremde Dateien sind tabu");
+        assert!(!p.remove_module("b", id.as_u64()), "files of others are off limits");
         assert!(p.remove_module("a", id.as_u64()));
         p.set(Vec::new());
         assert!(p.web().is_empty());
 
-        // Millenniums eigener Aufruf wird genau dort beantwortet, wo er herkam.
-        let from = Some(("sitzung".to_string(), 7));
+        // The SDK's own call is answered exactly where it came from.
+        let from = Some(("session".to_string(), 7));
         let t = p.called(from.clone(), r#"{"id":0,"call_id":3,"data":{"pluginName":"core","methodName":"Core_GetSystemColors"}}"#);
         assert!(matches!(&t[..], [Task::Reply(f, js)] if *f == from && js.contains("(3,")));
         std::fs::remove_dir_all(d).unwrap();

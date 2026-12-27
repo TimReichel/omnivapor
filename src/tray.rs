@@ -1,4 +1,4 @@
-//! Symbol neben der Uhr.
+//! Icon in the notification area.
 pub enum Event {
     None,
     Open,
@@ -35,17 +35,17 @@ pub struct Tray {
 impl Tray {
     pub fn new() -> Self {
         use tray_icon::menu::{Menu, MenuItem};
-        let (open, quit) = (MenuItem::new("Omnivapor öffnen", true, None), MenuItem::new("Beenden und Theme entfernen", true, None));
+        let (open, quit) = (MenuItem::new(t!("Open Omnivapor"), true, None), MenuItem::new(t!("Quit and remove theme"), true, None));
         let menu = Menu::new();
         let _ = menu.append_items(&[&open, &quit]);
         let mut icon = None;
-        // Direkt nach der Anmeldung ist die Taskleiste manchmal noch nicht bereit.
+        // Right after signing in, the taskbar is sometimes not ready yet.
         for _ in 0..20 {
             icon = tray_icon::TrayIconBuilder::new()
                 .with_menu(Box::new(menu.clone()))
                 .with_menu_on_left_click(false)
                 .with_tooltip("Omnivapor")
-                .with_icon(tray_icon::Icon::from_rgba(crate::icon(32), 32, 32).expect("Symbolgröße"))
+                .with_icon(tray_icon::Icon::from_rgba(crate::icon(32), 32, 32).expect("icon size"))
                 .build()
                 .ok();
             if icon.is_some() {
@@ -56,18 +56,18 @@ impl Tray {
         Tray { icon, open, quit: quit.id().clone() }
     }
 
-    /// Weist auf eine neue Fassung hin. Eingespielt wird sie im Fenster.
+    /// Points out a new version. It is installed from the window.
     pub fn announce(&mut self, version: &str) {
-        self.open.set_text(format!("Omnivapor öffnen (Update {version})"));
+        self.open.set_text(t!("Open Omnivapor (update {})", version));
         if let Some(i) = &self.icon {
-            let _ = i.set_tooltip(Some(format!("Omnivapor: Update {version} ist da")));
+            let _ = i.set_tooltip(Some(t!("Omnivapor: update {} is available", version)));
         }
     }
 
     pub fn poll(&mut self) -> Event {
         use tray_icon::{menu::MenuEvent, MouseButton, MouseButtonState, TrayIconEvent};
         use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
-        // SAFETY: übliche Nachrichtenschleife im Thread, der das Symbol angelegt hat.
+        // SAFETY: ordinary message loop in the thread that created the icon.
         unsafe {
             let mut m: MSG = std::mem::zeroed();
             while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {

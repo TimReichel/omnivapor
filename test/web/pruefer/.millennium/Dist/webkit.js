@@ -1,1 +1,0 @@
-(async()=>{const b=document.body.dataset;b.n=(+b.n||0)+1;b.ruf=await window.MILLENNIUM_API.callable('pruefer','Hallo')({wer:'Netz'});b.wert=JSON.stringify(window.g_rgProfileData?.steamid??null);b.brueche=await window.MILLENNIUM_API.callable('pruefer','GibtsNicht')({}).catch(e=>'Fehler:'+e.message)})();

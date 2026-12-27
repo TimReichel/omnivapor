@@ -1,5 +1,5 @@
-//! Fügt die ES-Module eines Themes zu einem Skript zusammen, das ohne eigenen Server läuft.
-//! Skripte werden über die Debug-Schnittstelle ausgeführt und scheitern deshalb nicht an der CSP der Shopseiten.
+//! Joins the ES modules of a theme into one script that runs without a server.
+//! Scripts are executed through the debug interface, so the CSP of the store pages does not block them.
 use crate::css::{resolve, ClassMap};
 use fancy_regex::Regex;
 use serde_json::json;
@@ -51,7 +51,7 @@ impl Scripts {
     }
 
     pub fn add_entry(&mut self, root: &Path, file: &str, map: &ClassMap) {
-        // Manche Themes nennen Skripte, die es nicht gibt. Das ist kein Fehler, der Nutzer betrifft.
+        // Some themes name scripts that do not exist. That is not an error the user can do anything about.
         if let Some(id) = resolve(root, root, file).and_then(|p| self.module(root, &p, map)) {
             if !self.entries.iter().any(|e| e.0 == id) {
                 self.entries.push((id, file.to_string()));
@@ -68,7 +68,7 @@ impl Scripts {
         if src.trim().is_empty() {
             return None;
         }
-        // Platz sofort belegen, damit gegenseitige Importe nicht endlos laufen.
+        // Take the slot right away, so that mutual imports do not loop forever.
         let id = self.modules.len();
         self.ids.insert(file.to_path_buf(), id);
         self.modules.push(String::new());
@@ -85,7 +85,7 @@ impl Scripts {
                     None => "{}".into(),
                 },
                 None => {
-                    me.problems.push(format!("{short}: {spec} nicht gefunden"));
+                    me.problems.push(t!("{}: {} not found", short, spec));
                     "{}".into()
                 }
             }
@@ -139,16 +139,16 @@ impl Scripts {
         });
         out = replace(&out, &EXPORT_DEFAULT, |_| "__e.default=".into());
         if let Ok(Some(m)) = EXPORT_ANY.find(&out) {
-            self.problems.push(format!("{short}: nicht unterstützt: {}", m.as_str().trim()));
+            self.problems.push(t!("{}: not supported: {}", short, m.as_str().trim()));
         }
-        // import.meta gibt es nur in echten Modulen.
+        // import.meta only exists in real modules.
         out = out.replace("import.meta.url", &json!(format!("https://millennium.host/skins/theme/{short}")).to_string());
         tail.push('\n');
         self.modules[id] = format!("async(__e,__r)=>{{\"use strict\";{head}{}{tail}}}", map.rewrite_js(&out));
         Some(id)
     }
 
-    /// Das fertige Skript. `hash` verhindert, dass es auf einer Seite zweimal läuft.
+    /// The finished script. `hash` keeps it from running twice on a page.
     pub fn finish(&self, hash: &str) -> String {
         let entries: Vec<_> = self.entries.iter().map(|(id, f)| json!([id, f])).collect();
         format!(
@@ -179,20 +179,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn module_laufen_in_node() {
-        let d = std::env::temp_dir().join(format!("sidecar-js-{}", std::process::id()));
+    fn modules_run_in_node() {
+        let d = std::env::temp_dir().join(format!("omnivapor-js-{}", std::process::id()));
         std::fs::create_dir_all(d.join("lib")).unwrap();
-        std::fs::write(d.join("a.js"), "import X, { plus as add, zahl } from './lib/b.js';\nimport * as alles from \"./lib/b.js\";\nimport './lib/c.js'\nimport {\n  eins,\n  zwei\n} from './lib/d.js';\nglobalThis.out = [X.n, add(1, 2), zahl, Object.keys(alles).sort().join(), globalThis.c, eins + zwei, /['\"]/.test(\"'\")];\n").unwrap();
-        std::fs::write(d.join("lib/b.js"), "\u{feff}export const plus = (a, b) => a + b;\nexport let zahl = 1; zahl = 7;\nexport async function f() {}\nexport default { n: 5 };\n").unwrap();
-        std::fs::write(d.join("lib/c.js"), "import { zahl } from './b.js';\nglobalThis.c = 'c' + zahl;").unwrap();
-        std::fs::write(d.join("lib/d.js"), "const eins = 1, z = 2;\nexport { eins, z as zwei };\nexport * from './b.js';").unwrap();
+        std::fs::write(d.join("a.js"), "import X, { plus as add, num } from './lib/b.js';\nimport * as all from \"./lib/b.js\";\nimport './lib/c.js'\nimport {\n  one,\n  two\n} from './lib/d.js';\nglobalThis.out = [X.n, add(1, 2), num, Object.keys(all).sort().join(), globalThis.c, one + two, /['\"]/.test(\"'\")];\n").unwrap();
+        std::fs::write(d.join("lib/b.js"), "\u{feff}export const plus = (a, b) => a + b;\nexport let num = 1; num = 7;\nexport async function f() {}\nexport default { n: 5 };\n").unwrap();
+        std::fs::write(d.join("lib/c.js"), "import { num } from './b.js';\nglobalThis.c = 'c' + num;").unwrap();
+        std::fs::write(d.join("lib/d.js"), "const one = 1, z = 2;\nexport { one, z as two };\nexport * from './b.js';").unwrap();
         let mut s = Scripts::default();
         s.add_entry(&d, "a.js", &ClassMap::default());
-        s.add_entry(&d, "gibtsnicht.js", &ClassMap::default());
+        s.add_entry(&d, "missing.js", &ClassMap::default());
         assert!(s.problems.is_empty(), "{:?}", s.problems);
         let js = format!("globalThis.window=globalThis;{};setTimeout(()=>console.log(JSON.stringify([out,window.__sidecarErrors||[]])),50)", s.finish("h"));
         let o = std::process::Command::new("node").args(["-e", &js]).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), r#"[[5,3,7,"default,f,plus,zahl","c7",3,true],[]]"#, "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), r#"[[5,3,7,"default,f,num,plus","c7",3,true],[]]"#, "{}", String::from_utf8_lossy(&o.stderr));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

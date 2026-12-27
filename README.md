@@ -1,87 +1,96 @@
 # Omnivapor
 
-Lädt Themes und Plugins im Millennium-Format in den Steam-Client für Windows, ohne eine DLL in Steam einzuhängen.
-Omnivapor läuft als eigenes Programm und nutzt Steams eingebaute Debug-Schnittstelle (`-cef-enable-debugging`, nur 127.0.0.1:8080).
+Loads themes and plugins into the Steam client on Windows without hooking a DLL into Steam. Omnivapor runs as a program of its own and uses Steam's built-in debug interface (`-cef-enable-debugging`, only on 127.0.0.1:8080).
 
-*Omnivapor loads Millennium themes and plugins into the Steam client on Windows from a separate process, without injecting a DLL. The interface is in German only for now.*
+It reads themes with a `skin.json` and plugins with a JavaScript and Lua part, in the format that is common for Steam. The interface is in English, and in German on a German Windows.
 
-Omnivapor gehört nicht zu Valve oder Millennium und wird von beiden nicht unterstützt. Steam ist eine Marke der Valve Corporation.
+Omnivapor is not affiliated with or supported by Valve. Steam is a trademark of Valve Corporation.
 
-## Installieren
-1. `omnivapor.exe` aus der [neuesten Veröffentlichung](../../releases/latest) laden und in einen eigenen Ordner legen.
-2. Windows warnt beim ersten Start („Der Computer wurde durch Windows geschützt“), weil das Programm nicht signiert ist. Mit „Weitere Informationen“ und „Trotzdem ausführen“ geht es weiter. Wer sichergehen will, vergleicht die Prüfsumme mit `sha256` in `update.json` (`Get-FileHash omnivapor.exe`) oder baut Omnivapor selbst.
+## Install
+1. Download `omnivapor.exe` from the [latest release](../../releases/latest) and put it into a folder of its own.
+2. Windows warns at the first start ("Windows protected your PC") because the program is not signed. Continue with "More info" and "Run anyway". To be sure, compare the checksum with `sha256` in `update.json` (`Get-FileHash omnivapor.exe`) or build Omnivapor yourself.
 
-Zum Entfernen „Automatisch mit Steam starten“ abwählen, Omnivapor neben der Uhr beenden und die Ordner `%LOCALAPPDATA%\Programs\Omnivapor` und `%APPDATA%\Omnivapor` löschen.
+To remove it, untick "Start automatically with Steam", quit Omnivapor next to the clock and delete the folders `%LOCALAPPDATA%\Programs\Omnivapor` and `%APPDATA%\Omnivapor`.
 
-## Benutzen
-1. `omnivapor.exe` starten. Themes und Optionen aus Millennium werden übernommen.
-2. Falls Millennium aktiv ist: „Millennium pausieren und Steam starten“. Dabei wird `wsock32.dll` im Steam-Ordner nur umbenannt, „Zurück zu Millennium“ macht das rückgängig.
-3. „Automatisch mit Steam starten“ anhaken. Danach genügt es, Steam wie gewohnt zu starten.
+## Use
+1. Start `omnivapor.exe`. Themes, plugins and options that another theme loader has set up in the Steam folder are taken over.
+2. If that loader is still active, choose "Pause the other theme loader and start Steam". This only renames `wsock32.dll` in the Steam folder, and "Back to the other theme loader" undoes it.
+3. Tick "Start automatically with Steam". From then on, just start Steam as usual.
 
-Eigene Themes gehören nach `%APPDATA%\Omnivapor\themes`.
+If a theme renames an option in `skin.json`, `"formerly": { "name": "…", "values": { "old": "new" } }` in that option keeps the choices users have saved.
 
-## Automatischer Start
-Das Häkchen macht drei Dinge, und Abwählen nimmt die letzten beiden zurück:
-- kopiert Omnivapor nach `%LOCALAPPDATA%\Programs\Omnivapor`
-- trägt Omnivapor in den Windows-Autostart des Benutzers ein (`HKCU\...\Run`)
-- legt die leere Datei `.cef-enable-remote-debugging` in den Steam-Ordner, damit Steam seine Debug-Schnittstelle bei jedem Start öffnet
+Your own themes belong in `%APPDATA%\Omnivapor\themes`, plugins in `%APPDATA%\Omnivapor\plugins`.
 
-Omnivapor wartet dann neben der Uhr auf Steam. Ohne das Häkchen endet das Theme, sobald das Fenster geschlossen wird. Steam baut dabei seine Oberfläche neu auf, Spiele laufen weiter.
+## Automatic start
+Ticking the box does three things, and unticking it undoes the last two:
+- copies Omnivapor to `%LOCALAPPDATA%\Programs\Omnivapor`
+- adds Omnivapor to the user's Windows autostart (`HKCU\...\Run`)
+- puts the empty file `.cef-enable-remote-debugging` into the Steam folder, so that Steam opens its debug interface on every start
 
-## Aufbau
-`background.rs` hält das Theme aktiv, das Fenster (`main.rs`) ist ein eigener Prozess. Beide sprechen über `config.json`, `status.json` und `stop` in `%APPDATA%\Omnivapor`.
+Omnivapor then waits for Steam next to the clock. Without the tick, the theme ends as soon as the window is closed. Steam rebuilds its interface when that happens, games keep running.
 
-## Schutzmechanismen
-- Macht ein Theme ein Fenster leer, wird es dort nach etwa 2,5 Sekunden zurückgenommen.
-- Endet Steam zweimal innerhalb von 20 Sekunden nach dem Laden, schaltet Omnivapor das Theme ab.
-- Anmeldung und Kasse werden nie verändert.
+## Structure
+`background.rs` keeps the theme active, the window (`main.rs`) is a separate process. The two talk through `config.json`, `status.json`, `open-panel` and `stop` in `%APPDATA%\Omnivapor`. Texts are in English in the code, their German translation is in `data/de.json`.
 
-## Schutz bei Steam-Updates
-Steam benennt bei manchen Updates seine Klassen um, dann passen Themes nicht mehr. `heal.rs` merkt sich in `%APPDATA%\Omnivapor` die Stilregeln der zuletzt gesehenen Version (`steam-klassen.txt`), vergleicht sie nach einem Update mit den neuen und leitet daraus die neuen Namen ab (`umbenannt.txt`). Das Ergebnis steht im Protokoll.
-- Gemessen an der echten Umbenennung vom November 2026: 8776 Zuordnungen stimmen mit Millenniums Tabelle überein, 32 weichen ab.
-- Umgebaute Bereiche kann das Verfahren nicht retten, dort muss das Theme angepasst werden.
-- Fehlt die Datei für die Debug-Schnittstelle, legt Omnivapor sie bei aktivem Autostart neu an.
+## Safety nets
+- If a theme leaves a window empty, it is removed from that window after about 2.5 seconds.
+- If Steam quits twice within 20 seconds after loading, Omnivapor switches the theme and plugins off.
+- Sign-in and checkout are never changed.
 
-`data/baseline.txt` ist der mitgelieferte Stand, neu erzeugt mit `omnivapor --steam-dir <Steam> --stand data/baseline.txt`. `data/extra.json` ergänzt Millenniums Tabelle.
+## Protection against Steam updates
+Some updates rename Steam's classes, and themes no longer fit. `heal.rs` remembers the style rules of the last version it has seen in `%APPDATA%\Omnivapor` (`steam-classes.txt`), compares them with the new ones after an update and derives the new names (`renamed.txt`). The result is shown in the log.
+- Measured on the real renaming of November 2026: 8776 mappings match the table in `data/classmap.json`, 32 differ.
+- Areas that Steam has rebuilt cannot be saved this way, the theme has to be adapted there.
+- If the file for the debug interface goes missing, Omnivapor creates it again while autostart is on.
 
-## Theme-Skripte
-Sie laufen, wenn „Skripte“ angehakt ist. Ein Skript kann Steam steuern, also nur bei Themes einschalten, denen du vertraust.
+`data/baseline.txt` is the state that ships with the program, created with `omnivapor --steam-dir <Steam> --snapshot data/baseline.txt`. `data/extra.json` adds to the table in `data/classmap.json`.
+
+## Theme scripts
+They run when "Scripts" is ticked. A script can control Steam, so only switch this on for themes you trust.
 
 ## Plugins
-Gesucht wird in `%APPDATA%\Omnivapor\plugins`, `Steam\millennium\plugins` und `Steam\plugins`. Beim ersten Start gilt die Auswahl aus Millennium, danach die Häkchen im Fenster. Ein Plugin kann Steam steuern und auf Dateien zugreifen, also nur einschalten, wem du vertraust.
-- Jeder Lua-Teil läuft in einem eigenen Prozess. Stürzt er ab, startet Omnivapor ihn bis zu dreimal neu, Steam bleibt unberührt.
-- Ein Plugin abzuschalten baut Steams Oberfläche neu auf, Spiele laufen weiter.
-- Hat ein geladenes Plugin eine Einstellungsseite, steht im Fenster daneben der Knopf „Einstellungen“. Sie öffnet sich im Steam-Fenster (`panel.js`).
-- Shop- und Community-Seiten: `webkit.js` und Dateien aus `add_browser_css`/`add_browser_js` laufen in einem abgetrennten Bereich wie bei einer Browser-Erweiterung (`web.js`). Die Skripte der Seite erreichen den Lua-Teil dadurch nicht. Anmeldung und Kasse bleiben immer unberührt.
-- Millennium schreibt Steams Dateien um, damit Plugins an interne Funktionen kommen. Omnivapor liest sie stattdessen über die Debug-Schnittstelle (`internals.js`, `expose_internals` in `engine.rs`).
-- Findet ein Plugin wegen Steams neuer Schreibweise für Zeichenketten nichts, wird seine Suche mit der alten Schreibweise wiederholt (`ready.js`). Korrekturen für einzelne Plugins stehen in `data/plugin-fixes.json`.
+Omnivapor looks in `%APPDATA%\Omnivapor\plugins`, `Steam\millennium\plugins` and `Steam\plugins`. A plugin can control Steam and access files, so only switch on what you trust.
+- Every Lua part runs in a process of its own. If it crashes, Omnivapor restarts it up to three times and Steam is not affected.
+- Switching a plugin off rebuilds Steam's interface, games keep running.
+- If a loaded plugin has a settings page, the window shows the button "Settings" next to it. The page opens in the Steam window (`panel.js`).
+- Store and community pages: `webkit.js` and files from `add_browser_css`/`add_browser_js` run in an isolated area, as with a browser extension (`web.js`). The scripts of the page therefore cannot reach the Lua part.
+- Plugins need internal functions that Steam does not export. Omnivapor reads them through the debug interface instead of rewriting Steam's files (`internals.js`, `expose_internals` in `engine.rs`).
+- If a plugin finds nothing because of Steam's new notation for strings, its search is repeated with the old notation (`ready.js`). Fixes for individual plugins are in `data/plugin-fixes.json`.
 
-Geprüft mit Size on Disk 1.2.1 und Achievement Groups 2.1.1 gegen die Dateien von Steam-Oberfläche 11347972.
+Checked with Size on Disk 1.2.1 and Achievement Groups 2.1.1 against the files of Steam interface 11347972.
+
+### Writing a plugin
+A plugin is a folder with `plugin.json` (`name`, `common_name`, `version`, `description`, `useBackend`, `backendType: "lua"`), `dist/index.js` for Steam's interface, optionally `dist/webkit.js` for web pages, and `backend/main.lua` if it has a Lua part. In `index.js`, the variable `omnivapor` offers:
+- `omnivapor.api`: the plugin SDK, for example `callable` for calls to the Lua part and `findModule` for Steam's own modules
+- `omnivapor.register(exports, { title, content })`: reports the plugin as loaded; the second argument is the optional settings page
+- `omnivapor.rerender()`: draws Steam's interface again
+
+In Lua, `require("omnivapor")` returns the host functions (`steam_path`, `config`, `call_frontend_method` and others). See [omnivapor-plugins](https://github.com/TimReichel/omnivapor-plugins) for examples.
 
 ## Updates
-Omnivapor fragt einmal am Tag bei GitHub nach einer neuen Fassung und bietet sie im Fenster an. Eingespielt wird sie erst nach dem Klick. Dabei wird nichts übertragen, was nicht zu jedem Webabruf gehört (IP-Adresse, Programmname). „Nach Updates suchen“ unten im Fenster schaltet das ab.
-- Alle Kopien des Programms werden getauscht. Stimmt die Prüfsumme nicht, ändert sich nichts. Startet die neue Fassung nicht, kommt die alte zurück.
-- Ohne Internet: `omnivapor.exe` und `update.json` (`version`, `sha256`, `notes`) in `Downloads\Omnivapor\update` oder in den Ordner `update` neben dem Programm legen. `test/paket.sh` baut ein solches Paket.
+Omnivapor asks GitHub once a day for a new version and offers it in the window. It is only installed after you click. Nothing is transmitted beyond what every web request contains (IP address, program name). "Check for updates" at the bottom of the window switches this off.
+- All copies of the program are swapped. If the checksum is wrong, nothing changes. If the new version does not start, the old one comes back.
+- Without internet: put `omnivapor.exe` and `update.json` (`version`, `sha256`, `notes`) into `Downloads\Omnivapor\update` or into the folder `update` next to the program. `test/package.sh` builds such a package.
 
-Neue Fassung veröffentlichen: Version in `Cargo.toml` erhöhen, in `NEUES.md` oben einen Abschnitt mit derselben Nummer ergänzen und auf `main` bringen. GitHub baut und veröffentlicht sie dann. Die Adresse für Updates ist `repository` in `Cargo.toml`.
+To release a new version, raise the version in `Cargo.toml`, add a section with the same number at the top of `CHANGELOG.md` and bring it to `main`. GitHub then builds and releases it. The address for updates is `repository` in `Cargo.toml`.
 
-## Grenzen
-- Nicht unterstützt: Plugins mit Python-Teil, Plugins im `.star`-Format.
-- Nicht unterstützt: direkter Zugriff von Plugins auf die Debug-Schnittstelle (`ChromeDevToolsProtocol`). Extendium, das Chrome-Erweiterungen in Steam lädt, braucht ihn.
-- Plugins sehen auf Webseiten Steams Daten (`g_…`), können aber keine Funktionen der Seite aufrufen. Dateien fremder Server, die Steam auf seinen Seiten verbietet (zum Beispiel Schriften), bleiben gesperrt.
-- Solange Steam mit offener Schnittstelle läuft, können andere Programme auf demselben PC Steam darüber fernsteuern.
+## Limits
+- Not supported: plugins with a Python part, plugins in the `.star` format.
+- Not supported: direct access of plugins to the debug interface (`ChromeDevToolsProtocol`). Extendium, which loads Chrome extensions into Steam, needs it.
+- On web pages, plugins see Steam's data (`g_…`) but cannot call functions of the page. Files from other servers that Steam forbids on its pages (fonts, for example) stay blocked.
+- While Steam runs with its debug interface open, other programs on the same PC can control Steam through it.
 
-## Bauen und testen
+## Build and test
     cargo test
     cargo build --release --target x86_64-pc-windows-gnu
 
-Nach geänderten Abhängigkeiten `python3 sdk/lizenzen.py` ausführen, das sammelt die Lizenztexte für den Knopf „Lizenzen“.
+After changing dependencies, run `python3 sdk/licenses.py`, which collects the license texts for the button "Licenses".
 
-## Lizenz und Herkunft
-Omnivapor steht unter der MIT-Lizenz (siehe `LICENSE`). Die Lizenzen aller enthaltenen Pakete stehen in `data/lizenzen.txt`.
+## License and origin
+Omnivapor is released under the MIT license (see `LICENSE`). The licenses of all included packages are in `data/licenses.txt`.
 
-`data/baseline.txt` enthält nur Prüfwerte und Klassennamen, keine Dateien von Steam.
+`data/baseline.txt` contains only hash values and class names, no files from Steam.
 
-`data/classmap.json` stammt aus [Millennium](https://github.com/SteamClientHomebrew/Millennium), Copyright (c) 2026 Project Millennium, MIT-Lizenz (siehe `LICENSE-Millennium.md`).
+`data/classmap.json` comes from [Millennium](https://github.com/SteamClientHomebrew/Millennium), Copyright (c) 2026 Project Millennium, MIT license (see `LICENSE-classmap.md`).
 
-`data/sdk.js` ist Millenniums Plugin-Schnittstelle `@steambrew/sdk` 1.1.2 (Commit 97b5a33), LGPL-2.1 (siehe `LICENSE-SDK-LGPL.txt`), mit einer kleinen, in `sdk/bauen.mjs` beschriebenen Änderung. Der Quelltext liegt jeder Veröffentlichung als `sdk-quelle.tar.gz` bei. Neu bauen: Ordner `src/typescript/sdk` aus dem Millennium-Repository nehmen, `bauen.mjs` hineinlegen, `npm install esbuild`, `node bauen.mjs`. Eine eigene Fassung lässt sich ohne Neubau als `%APPDATA%\Omnivapor\sdk.js` einsetzen.
+`data/sdk.js` is that project's plugin SDK `@steambrew/sdk` 1.1.2 (commit 97b5a33), LGPL-2.1 (see `LICENSE-SDK-LGPL.txt`), with one small change described in `sdk/build.mjs`. The source comes with every release as `sdk-source.tar.gz`. To build it again, take the folder `src/typescript/sdk` from the project's repository, put `build.mjs` into it, run `npm install esbuild` and `node build.mjs`. A version of your own can be used without rebuilding Omnivapor as `%APPDATA%\Omnivapor\sdk.js`.

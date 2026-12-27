@@ -1,7 +1,7 @@
 ((css, links, hash) => {
   const w = window, d = document;
-  if (!d.body || w.__sidecar === hash || w.__sidecar === "blockiert:" + hash) return w.__sidecar || "";
-  // Sichtbare Elemente zählen, um ein Theme zu erkennen, das die Seite leer macht.
+  if (!d.body || w.__sidecar === hash || w.__sidecar === "blocked:" + hash) return w.__sidecar || "";
+  // Count visible elements to recognise a theme that leaves the page empty.
   const visible = () => {
     let n = 0;
     for (const e of [...d.body.querySelectorAll("*")].slice(0, 3000)) {
@@ -31,7 +31,7 @@
     if (w.__sidecarSheet !== sheet || location.href !== href || before < 15) return;
     if (visible() >= before * 0.1) return;
     sheet.disabled = true;
-    if (visible() >= before * 0.5) w.__sidecar = "blockiert:" + hash;
+    if (visible() >= before * 0.5) w.__sidecar = "blocked:" + hash;
     else sheet.disabled = false;
   }, 2500);
   return hash;

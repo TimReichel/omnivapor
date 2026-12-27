@@ -1,4 +1,4 @@
-//! Liest Themes im Millennium-Format (skin.json).
+//! Reads themes (skin.json).
 use crate::css::{Bundle, ClassMap, Stats};
 use crate::js::Scripts;
 use serde_json::Value;
@@ -24,6 +24,8 @@ pub struct Condition {
     pub default: String,
     pub values: Vec<String>,
     pub slider: Option<Slider>,
+    /// Name in an earlier version of the theme, so that saved choices still apply, and today's value for each old one.
+    formerly: Option<(String, BTreeMap<String, String>)>,
 }
 
 #[derive(Clone)]
@@ -36,7 +38,7 @@ pub struct Theme {
     data: Value,
 }
 
-/// Eine Seite im Steam-Client.
+/// A page in the Steam client.
 #[derive(Clone, Default, Debug)]
 pub struct Page {
     pub title: String,
@@ -59,7 +61,7 @@ fn strings(v: &Value) -> Vec<String> {
     }
 }
 
-/// Muster, die Millennium verwendet, wenn das Theme `UseDefaultPatches` setzt.
+/// Patterns that apply when the theme sets `UseDefaultPatches`.
 const DEFAULTS: [(&str, &str); 14] = [
     ("^Steam$", "libraryroot.custom.css"),
     ("^OverlayBrowser_Browser$", "libraryroot.custom.css"),
@@ -77,7 +79,7 @@ const DEFAULTS: [(&str, &str); 14] = [
     (".FullModalOverlay", "libraryroot.custom.css"),
 ];
 
-/// Seiten aus dem Netz, auf denen Themes gelten. Kasse und Anmeldung bleiben bewusst außen vor.
+/// Pages from the web that themes apply to. Checkout and sign-in are left out on purpose.
 pub fn is_web(url: &str) -> bool {
     ["https://store.steampowered.com/", "https://steamcommunity.com/"].iter().any(|p| url.starts_with(p))
         && !url.contains("/login")
@@ -92,7 +94,7 @@ impl Theme {
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let raw = std::fs::read_to_string(dir.join("skin.json")).map_err(|e| format!("{id}: {e}"))?;
         let data: Value =
-            serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| format!("{id}: skin.json ist fehlerhaft: {e}"))?;
+            serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| t!("{}: skin.json is invalid: {}", id, e))?;
         let conditions = data["Conditions"]
             .as_object()
             .into_iter()
@@ -120,6 +122,10 @@ impl Theme {
                     },
                     values,
                     slider,
+                    formerly: c["formerly"]["name"].as_str().map(|n| {
+                        let renamed = c["formerly"]["values"].as_object().into_iter().flatten();
+                        (n.to_string(), renamed.filter_map(|(old, new)| Some((old.clone(), new.as_str()?.to_string()))).collect())
+                    }),
                 }
             })
             .collect();
@@ -131,13 +137,18 @@ impl Theme {
     }
 
     pub fn value<'a>(&'a self, c: &'a Condition, options: &'a Options) -> &'a str {
-        match options.get(&c.name) {
+        let before = || {
+            let (name, values) = c.formerly.as_ref()?;
+            let old = options.get(name)?;
+            Some(values.get(old).unwrap_or(old))
+        };
+        match options.get(&c.name).or_else(before) {
             Some(v) if c.slider.is_some() || c.values.contains(v) => v,
             _ => &c.default,
         }
     }
 
-    /// Stylesheets und Skripte, die auf diese Seite gehören, in Ladereihenfolge.
+    /// Stylesheets and scripts that belong on this page, in loading order.
     pub fn files(&self, page: &Page, options: &Options, map: &ClassMap) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut add = |f: String| {
@@ -199,8 +210,8 @@ impl Theme {
         }
         let mut stats = Stats::default();
         b.css = map.rewrite(&b.css, &mut stats);
-        // Kleine Korrekturen für bekannte Themes, deren Regeln nicht zur aktuellen Steam-Version passen.
-        let fixes: Value = serde_json::from_str(include_str!("../data/fixes.json")).expect("eingebaute Korrekturen");
+        // Small fixes for known themes whose rules do not fit the current Steam version.
+        let fixes: Value = serde_json::from_str(include_str!("../data/fixes.json")).expect("bundled fixes");
         if let Some(f) = fixes[&self.name].as_str() {
             b.css.push_str(f);
         }
@@ -215,10 +226,10 @@ impl Theme {
         s
     }
 
-    /// Wie viele der alten Steam-Namen im ganzen Theme noch auflösbar sind: (gefunden, gesamt).
+    /// How many of the old Steam names in the whole theme can still be resolved: (found, total).
     pub fn compatibility(&self, map: &ClassMap) -> (usize, usize) {
         let mut stats = Stats::default();
-        // Dateien nur für Shop und Community bleiben außen vor, deren Klassen kommen im Client nicht vor.
+        // Files only for store and community are left out, their classes do not occur in the client.
         let mut web: Vec<String> = strings(&self.data["Steam-WebKit"]);
         let mut client: Vec<String> = Vec::new();
         for p in self.data["Patches"].as_array().into_iter().flatten() {
@@ -226,8 +237,8 @@ impl Theme {
             to.extend(strings(&p["TargetCss"]));
         }
         let mut web: Vec<PathBuf> = web.iter().filter(|f| !client.contains(f)).map(|f| self.dir.join(f)).collect();
-        // Was diese Dateien einbinden, gehört dazu.
-        let import = fancy_regex::Regex::new(r#"@import\s+(?:url\()?\s*["']?([^"')\s;]+)"#).expect("Muster");
+        // Whatever these files import belongs to them.
+        let import = fancy_regex::Regex::new(r#"@import\s+(?:url\()?\s*["']?([^"')\s;]+)"#).expect("valid pattern");
         let mut next = 0;
         while let Some(file) = web.get(next).cloned() {
             next += 1;
@@ -262,7 +273,7 @@ fn matches(pattern: &str, page: &Page, map: &ClassMap) -> bool {
         return is_web(&page.url) && regex(&page.url);
     }
     if is_web(&page.url) {
-        // Webseiten bekommen nur, was ausdrücklich für sie gedacht ist (Steam-WebKit oder URL-Muster).
+        // Web pages only get what is explicitly meant for them (Steam-WebKit or a URL pattern).
         return false;
     }
     if regex(&page.title) {
@@ -287,4 +298,23 @@ pub fn list(dirs: &[PathBuf]) -> (Vec<Theme>, Vec<String>) {
     }
     ok.sort_by_key(|t| t.name.to_lowercase());
     (ok, bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choices_survive_renamed_options() {
+        let d = std::env::temp_dir().join(format!("omnivapor-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("skin.json"), r#"{"Conditions": {"Color": {"formerly": {"name": "Farbe", "values": {"Rot": "Red"}}, "default": "Blue", "values": {"Blue": {}, "Red": {}}}}}"#).unwrap();
+        let t = Theme::load(&d).unwrap();
+        let value = |o: &[(&str, &str)]| t.value(&t.conditions[0], &o.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()).to_string();
+        assert_eq!(value(&[]), "Blue");
+        assert_eq!(value(&[("Farbe", "Rot")]), "Red");
+        assert_eq!(value(&[("Farbe", "Rot"), ("Color", "Blue")]), "Blue");
+        assert_eq!(value(&[("Farbe", "Unknown")]), "Blue");
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }

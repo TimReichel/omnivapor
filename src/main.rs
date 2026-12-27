@@ -1,4 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#[macro_use]
+mod lang;
 mod autostart;
 mod background;
 mod css;
@@ -6,11 +8,11 @@ mod engine;
 mod heal;
 mod js;
 mod lua;
+mod migrate;
 mod plugin;
 mod steam;
 mod theme;
 mod tray;
-mod umzug;
 mod update;
 
 use eframe::egui::{self, Color32, RichText};
@@ -32,14 +34,17 @@ pub struct Args {
     headless: Option<u64>,
     check: bool,
     background: bool,
-    /// Zweiter Schritt des Umzugs von Sidecar.
-    moving: bool,
-    /// Meldung, die das Fenster beim Öffnen zeigt.
+    /// Message that the window shows when it opens.
     note: Option<String>,
 }
 
+/// Folder for settings, themes and plugins.
+fn home() -> PathBuf {
+    std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default().join("Omnivapor")
+}
+
 fn args() -> Args {
-    let mut a = Args { steam: None, config: umzug::home(), port: 8080, headless: None, check: false, background: false, moving: false, note: None };
+    let mut a = Args { steam: None, config: home(), port: 8080, headless: None, check: false, background: false, note: None };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         match k.as_str() {
@@ -48,23 +53,22 @@ fn args() -> Args {
             "--port" => a.port = it.next().and_then(|p| p.parse().ok()).unwrap_or(8080),
             "--headless" => a.headless = it.next().and_then(|p| p.parse().ok()),
             "--check" => a.check = true,
-            // Nur für die Entwicklung: schreibt den Stand der Steam-Klassen in eine Datei.
-            "--stand" => {
+            // For development only: writes the state of Steam's classes to a file.
+            "--snapshot" => {
                 let to = it.next().unwrap_or_default();
                 if let Some(s) = a.steam.clone().or_else(steam::find).and_then(|d| heal::Snapshot::take(&d)) {
                     let _ = std::fs::write(to, s.write());
                 }
                 std::process::exit(0);
             }
-            // Lua-Teil eines Plugins, wird vom Hintergrundprogramm gestartet.
+            // Lua part of a plugin, started by the background program.
             "--plugin" => {
                 let (name, dir, steam) = (it.next().unwrap_or_default(), it.next().unwrap_or_default(), it.next().unwrap_or_default());
                 lua::run(&name, Path::new(&dir), &steam);
                 std::process::exit(0);
             }
-            "--meldung" => a.note = it.next(),
-            "--umzug" => a.moving = true,
-            "--hintergrund" => a.background = true,
+            "--note" | migrate::NOTE => a.note = it.next(),
+            "--background" | migrate::BACKGROUND => a.background = true,
             _ => {}
         }
     }
@@ -76,11 +80,11 @@ pub struct Config {
     theme: String,
     enabled: bool,
     scripts: bool,
-    /// Eingeschaltete Plugins.
+    /// Plugins that are switched on.
     plugins: Vec<String>,
-    /// Einmal am Tag auf GitHub nach einer neuen Fassung sehen.
+    /// Look for a new version on GitHub once a day.
     look: bool,
-    /// Zählt „Neu laden“, damit das Hintergrundprogramm die Dateien neu liest.
+    /// Counts "Reload", so that the background program reads the files again.
     reload: u64,
     options: BTreeMap<String, Options>,
 }
@@ -103,21 +107,21 @@ fn names(v: &Value) -> Vec<String> {
 impl Config {
     fn load(dir: &Path, steam: Option<&Path>) -> Config {
         let read = |p: PathBuf| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        let from_millennium = || steam.and_then(|s| read(s.join("millennium").join("config").join("config.json"))).unwrap_or(Value::Null);
+        let from_other = || steam.and_then(|s| read(s.join("millennium").join("config").join("config.json"))).unwrap_or(Value::Null);
         if let Some(v) = read(dir.join("config.json")) {
             return Config {
                 theme: v["theme"].as_str().unwrap_or_default().into(),
                 enabled: v["enabled"].as_bool().unwrap_or(true),
                 scripts: v["scripts"].as_bool().unwrap_or(true),
-                // Fehlt die Liste, stammt die Datei aus einer Fassung ohne Plugins. Dann gilt, was in Millennium eingeschaltet war.
-                plugins: if v["plugins"].is_array() { names(&v["plugins"]) } else { names(&from_millennium()["plugins"]["enabledPlugins"]) },
+                // Without the list, the file comes from a version without plugins. Then the previous loader's choice applies.
+                plugins: if v["plugins"].is_array() { names(&v["plugins"]) } else { names(&from_other()["plugins"]["enabledPlugins"]) },
                 look: v["look"].as_bool().unwrap_or(true),
                 reload: v["reload"].as_u64().unwrap_or(0),
                 options: options_from(&v["options"]),
             };
         }
-        // Beim ersten Start die Auswahl aus Millennium übernehmen.
-        let m = from_millennium();
+        // On the first start, take over the choices made in the previous loader.
+        let m = from_other();
         Config {
             theme: m["themes"]["activeTheme"].as_str().unwrap_or_default().into(),
             enabled: true,
@@ -131,7 +135,7 @@ impl Config {
     fn save(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let v = json!({"theme": self.theme, "enabled": self.enabled, "scripts": self.scripts, "plugins": self.plugins, "look": self.look, "reload": self.reload, "options": self.options});
-        // Erst daneben schreiben, dann tauschen: ein Absturz hinterlässt keine halbe Datei.
+        // Write next to it first, then swap: a crash does not leave half a file behind.
         write_atomic(&dir.join("config.json"), &serde_json::to_vec_pretty(&v)?)
     }
 }
@@ -142,7 +146,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Befehl, der das Einstellungsfenster mit denselben Ordnern öffnet.
+/// Command that opens the settings window with the same folders.
 pub fn window_command(exe: &Path, a: &Args) -> std::process::Command {
     let mut c = std::process::Command::new(exe);
     c.arg("--config-dir").arg(&a.config).arg("--port").arg(a.port.to_string());
@@ -152,7 +156,7 @@ pub fn window_command(exe: &Path, a: &Args) -> std::process::Command {
     c
 }
 
-/// Gefüllter Kreis mit Aussparung, als RGBA.
+/// Filled circle with a hole, as RGBA.
 pub fn icon(size: u32) -> Vec<u8> {
     let c = (size as f32 - 1.0) / 2.0;
     let mut out = Vec::new();
@@ -173,7 +177,7 @@ struct App {
     report: Report,
     running: bool,
     polled: Option<Instant>,
-    /// Meldungen dieses Fensters, zusätzlich zum Protokoll des Hintergrundprogramms.
+    /// Messages of this window, in addition to the log of the background program.
     notes: Vec<String>,
     auto: bool,
     config: Config,
@@ -183,19 +187,19 @@ struct App {
     plugins: Vec<Plugin>,
     compat: Option<(usize, usize)>,
     compat_rx: Option<Receiver<(usize, usize)>>,
-    millennium: steam::Millennium,
+    other: steam::OtherLoader,
     checked: Instant,
     job: Option<Receiver<Result<(), String>>>,
     error: String,
     filter: String,
     update: Option<update::Update>,
     looked: Instant,
-    /// Neuere Fassung im Internet, und die laufende Suche danach.
+    /// Newer version on the internet, and the search for it.
     online: Option<update::Update>,
     online_rx: Option<Receiver<Option<update::Update>>>,
     asked: Option<Instant>,
     load: Option<Receiver<Result<update::Update, String>>>,
-    /// Gewähltes Update. Eingespielt wird es, sobald das Fenster zu ist.
+    /// Chosen update. It is installed as soon as the window is closed.
     chosen: Arc<Mutex<Option<update::Update>>>,
 }
 
@@ -205,24 +209,24 @@ fn theme_dirs(config: &Path, steam: Option<&Path>) -> Vec<PathBuf> {
     d
 }
 
-/// Beendet Steam, schaltet bei Bedarf Millennium um und startet Steam mit offener Schnittstelle.
+/// Quits Steam, pauses or resumes the other loader if asked, and starts Steam with the interface open.
 fn restart(dir: &Path, pause: Option<bool>) -> Result<(), String> {
     if steam::game_running() {
-        return Err("Es läuft gerade ein Spiel. Bitte zuerst beenden.".into());
+        return Err(t!("A game is running. Please close it first.").into());
     }
     if steam::running() {
         steam::shutdown(dir)?;
         let end = Instant::now() + Duration::from_secs(45);
         while steam::running() {
             if Instant::now() > end {
-                return Err("Steam beendet sich nicht. Bitte von Hand schließen und noch einmal versuchen.".into());
+                return Err(t!("Steam does not quit. Please close it by hand and try again.").into());
             }
             std::thread::sleep(Duration::from_millis(500));
         }
         std::thread::sleep(Duration::from_secs(1));
     }
     if let Some(p) = pause {
-        steam::pause_millennium(dir, p)?;
+        steam::pause_other(dir, p)?;
     }
     steam::start(dir)
 }
@@ -231,11 +235,11 @@ impl App {
     fn new(args: Args, notes: Vec<String>, config: Config, steam: Option<PathBuf>, themes: Vec<Theme>, chosen: Arc<Mutex<Option<update::Update>>>) -> Self {
         let config_dir = args.config.clone();
         let auto = steam.as_deref().is_some_and(autostart::enabled);
-        let millennium = steam.as_deref().map_or(steam::Millennium::Absent, steam::millennium);
+        let other = steam.as_deref().map_or(steam::OtherLoader::Absent, steam::other_loader);
         let plugins = plugin::list(&plugin::dirs(&config_dir, steam.as_deref()));
         let mut a = App {
             plugins,
-            args, notes, auto, report: Report::default(), running: true, polled: None, config, config_dir, steam, themes, millennium,
+            args, notes, auto, report: Report::default(), running: true, polled: None, config, config_dir, steam, themes, other,
             compat: None, compat_rx: None, checked: Instant::now(), job: None, error: String::new(), filter: String::new(),
             update: update::find(), looked: Instant::now(), online: None, online_rx: None, asked: None, load: None, chosen,
         };
@@ -260,7 +264,7 @@ impl App {
 
     fn push(&mut self) {
         if let Err(e) = self.config.save(&self.config_dir) {
-            self.error = format!("Einstellungen nicht gespeichert: {e}");
+            self.error = t!("Settings not saved: {}", e);
         }
     }
 
@@ -280,7 +284,7 @@ impl App {
         }
     }
 
-    /// Schaltet um, ob ein normaler Steam-Start genügt.
+    /// Switches whether a normal Steam start is enough.
     fn set_auto(&mut self, on: bool) {
         let Some(dir) = self.steam.clone() else { return };
         let r = if on { autostart_on(&self.args, &dir) } else { autostart::disable(&dir) };
@@ -296,7 +300,7 @@ impl App {
         self.error.clear();
     }
 
-    /// Sucht im Internet nach einer neuen Fassung und holt das Ergebnis eines Downloads ab.
+    /// Looks for a new version on the internet and picks up the result of a download.
     fn poll_update(&mut self, ctx: &egui::Context) {
         if self.config.look && self.asked.is_none_or(|t| t.elapsed() > update::PAUSE) {
             self.asked = Some(Instant::now());
@@ -322,7 +326,7 @@ impl App {
         }
     }
 
-    /// Die neueste Fassung, bei Gleichstand die schon geladene.
+    /// The newest version. If both are equal, the one already downloaded.
     fn offer(&self) -> Option<update::Update> {
         match (&self.update, &self.online) {
             (Some(a), Some(b)) if b.newer_than(a) => Some(b.clone()),
@@ -337,13 +341,13 @@ impl App {
             ui.heading("Omnivapor");
             let yellow = Color32::from_rgb(220, 160, 50);
             let (color, text) = if !self.running {
-                (Color32::from_rgb(230, 90, 80), "Hintergrundprogramm läuft nicht".to_string())
+                (Color32::from_rgb(230, 90, 80), t!("Background program is not running").to_string())
             } else if r.connected {
-                (Color32::from_rgb(70, 190, 110), format!("Verbunden, Theme aktiv in {} von {} Fenstern", r.themed, r.pages))
+                (Color32::from_rgb(70, 190, 110), t!("Connected, theme active in {} of {} windows", r.themed, r.pages))
             } else if r.foreign {
-                (yellow, "Steam startet noch oder der Port ist belegt".to_string())
+                (yellow, t!("Steam is still starting or the port is in use").to_string())
             } else {
-                (yellow, "Warte auf Steam".to_string())
+                (yellow, t!("Waiting for Steam").to_string())
             };
             let (dot, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
             ui.painter().circle_filled(dot.center(), 5.0, color);
@@ -357,11 +361,11 @@ impl App {
         if self.load.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Update wird geladen …");
+                ui.label(t!("Downloading update …"));
             });
         } else if let Some(u) = self.offer() {
             ui.horizontal_wrapped(|ui| {
-                if ui.button(RichText::new(format!("Auf {} aktualisieren", u.version)).strong()).clicked() {
+                if ui.button(RichText::new(t!("Update to {}", u.version)).strong()).clicked() {
                     if u.is_online() {
                         let (tx, rx) = channel();
                         let (u, dir) = (u.clone(), self.config_dir.join("update"));
@@ -372,17 +376,17 @@ impl App {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
-                ui.label(if u.notes.is_empty() { "Omnivapor startet dabei kurz neu." } else { &u.notes });
+                ui.label(if u.notes.is_empty() { t!("Omnivapor restarts briefly.") } else { &u.notes });
             });
         }
         if safe {
-            ui.colored_label(Color32::from_rgb(230, 90, 80), "Sicherer Modus: Theme und Plugins wurden abgeschaltet, weil Steam sich zweimal beendet hat.");
+            ui.colored_label(Color32::from_rgb(230, 90, 80), t!("Safe mode: theme and plugins were switched off because Steam quit twice."));
         }
         if !self.error.is_empty() {
             ui.colored_label(Color32::from_rgb(230, 90, 80), &self.error);
         }
         if self.steam.is_none() {
-            ui.colored_label(Color32::from_rgb(230, 90, 80), "Steam wurde nicht gefunden.");
+            ui.colored_label(Color32::from_rgb(230, 90, 80), t!("Steam was not found."));
             return;
         }
         ui.add_space(6.0);
@@ -391,20 +395,20 @@ impl App {
         ui.horizontal(|ui| {
             if busy {
                 ui.spinner();
-                ui.label("Steam wird neu gestartet …");
+                ui.label(t!("Restarting Steam …"));
                 return;
             }
-            match self.millennium {
-                steam::Millennium::Active => {
-                    if ui.button("Millennium pausieren und Steam starten").on_hover_text("Beendet Steam, benennt wsock32.dll im Steam-Ordner um und startet Steam wieder. Themes und Einstellungen bleiben erhalten.").clicked() {
+            match self.other {
+                steam::OtherLoader::Active => {
+                    if ui.button(t!("Pause the other theme loader and start Steam")).on_hover_text(t!("Quits Steam, renames wsock32.dll in the Steam folder and starts Steam again. Themes and settings are kept.")).clicked() {
                         self.run(Some(true));
                     }
                 }
                 m => {
-                    if !connected && ui.button("Steam starten").on_hover_text("Startet Steam mit offener Debug-Schnittstelle. Läuft Steam schon, wird es neu gestartet.").clicked() {
+                    if !connected && ui.button(t!("Start Steam")).on_hover_text(t!("Starts Steam with its debug interface open. If Steam is already running, it is restarted.")).clicked() {
                         self.run(None);
                     }
-                    if m == steam::Millennium::Paused && ui.button("Zurück zu Millennium").on_hover_text("Macht das Pausieren rückgängig und startet Steam neu.").clicked() {
+                    if m == steam::OtherLoader::Paused && ui.button(t!("Back to the other theme loader")).on_hover_text(t!("Undoes the pause and restarts Steam.")).clicked() {
                         self.run(Some(false));
                     }
                 }
@@ -412,17 +416,17 @@ impl App {
         });
         let mut auto = self.auto;
         if ui
-            .add_enabled(!busy, egui::Checkbox::new(&mut auto, "Automatisch mit Steam starten"))
-            .on_hover_text("Omnivapor startet mit Windows und wartet neben der Uhr. Startest du Steam wie gewohnt, ist das Theme dabei. Steams Debug-Schnittstelle ist dann bei jedem Start offen, auch ohne Omnivapor.")
+            .add_enabled(!busy, egui::Checkbox::new(&mut auto, t!("Start automatically with Steam")))
+            .on_hover_text(t!("Omnivapor starts with Windows and waits next to the clock. Start Steam as usual and the theme is there. Steam's debug interface is then open on every start, even without Omnivapor."))
             .changed()
         {
             self.set_auto(auto);
         }
-        if !self.running && ui.button("Hintergrundprogramm starten").clicked() {
+        if !self.running && ui.button(t!("Start background program")).clicked() {
             self.error = start_background(&self.args, self.auto).err().unwrap_or_default();
         }
-        if self.millennium == steam::Millennium::Active {
-            ui.label(RichText::new("Millennium ist noch aktiv. Beide gleichzeitig würden sich in die Quere kommen.").small());
+        if self.other == steam::OtherLoader::Active {
+            ui.label(RichText::new(t!("Another theme loader is still active. Both at the same time would get in each other's way.")).small());
         }
     }
 
@@ -431,21 +435,21 @@ impl App {
             return;
         }
         let (mut changed, mut open) = (false, None);
-        egui::CollapsingHeader::new(format!("Plugins ({} von {} an)", self.active_plugins(), self.plugins.len())).default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(t!("Plugins ({} of {} on)", self.active_plugins(), self.plugins.len())).default_open(true).show(ui, |ui| {
             for p in &self.plugins {
                 let mut on = p.problem.is_none() && self.config.plugins.contains(&p.id);
                 let label = if p.version.is_empty() { p.name.clone() } else { format!("{} {}", p.name, p.version) };
                 let r = ui
                     .horizontal(|ui| {
                         let r = ui.add_enabled(p.problem.is_none(), egui::Checkbox::new(&mut on, label));
-                        // Nicht jedes Plugin hat Einstellungen, und Steam muss dafür laufen.
-                        if on && self.report.panels.contains(&p.id) && ui.small_button("Einstellungen").on_hover_text("Öffnet sich in Steam.").clicked() {
+                        // Not every plugin has settings, and Steam has to be running for them.
+                        if on && self.report.panels.contains(&p.id) && ui.small_button(t!("Settings")).on_hover_text(t!("Opens in Steam.")).clicked() {
                             open = Some(p.id.clone());
                         }
                         r
                     })
                     .inner;
-                let hint = "Plugins haben dieselben Rechte wie Programme auf deinem PC. Schalte nur ein, was du kennst. Beim Ausschalten baut Steam seine Oberfläche neu auf.";
+                let hint = t!("Plugins have the same rights as programs on your PC. Only switch on what you know. When you switch one off, Steam rebuilds its interface.");
                 if r.on_hover_text(format!("{}\n\n{hint}", p.description)).changed() {
                     self.config.plugins.retain(|i| *i != p.id);
                     if on {
@@ -454,7 +458,7 @@ impl App {
                     changed = true;
                 }
                 if let Some(e) = &p.problem {
-                    ui.label(RichText::new(format!("Läuft nicht: {e}.")).small());
+                    ui.label(RichText::new(t!("Does not run: {}.", e)).small());
                 }
             }
         });
@@ -464,7 +468,7 @@ impl App {
         }
         if let Some(id) = open {
             if !background::open_panel(&self.config_dir, &id) {
-                self.notes.push("Die Einstellungen ließen sich nicht öffnen.".into());
+                self.notes.push(t!("The settings could not be opened.").into());
             }
         }
     }
@@ -476,15 +480,15 @@ impl App {
     fn themes(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut self.config.enabled, "Theme anwenden").changed();
+            changed |= ui.checkbox(&mut self.config.enabled, t!("Apply theme")).changed();
             changed |= ui
-                .checkbox(&mut self.config.scripts, "Skripte")
-                .on_hover_text("Führt die Skripte des Themes aus. Viele Themes brauchen sie. Sie können Steam steuern, also nur bei Themes einschalten, denen du vertraust.")
+                .checkbox(&mut self.config.scripts, t!("Scripts"))
+                .on_hover_text(t!("Runs the theme's scripts. Many themes need them. They can control Steam, so only switch this on for themes you trust."))
                 .changed();
-            let name = self.current().map_or("Kein Theme".to_string(), |t| t.name.clone());
+            let name = self.current().map_or(t!("No theme").to_string(), |t| t.name.clone());
             let before = self.config.theme.clone();
             egui::ComboBox::from_id_salt("theme").selected_text(name).width(260.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.config.theme, String::new(), "Kein Theme");
+                ui.selectable_value(&mut self.config.theme, String::new(), t!("No theme"));
                 for t in &self.themes {
                     let label = if t.author.is_empty() { t.name.clone() } else { format!("{} ({})", t.name, t.author) };
                     ui.selectable_value(&mut self.config.theme, t.id.clone(), label);
@@ -494,7 +498,7 @@ impl App {
                 changed = true;
                 self.measure();
             }
-            if ui.button("Neu laden").on_hover_text("Liest Themes und Plugins neu ein").clicked() {
+            if ui.button(t!("Reload")).on_hover_text(t!("Reads themes and plugins again")).clicked() {
                 let (themes, bad) = theme::list(&theme_dirs(&self.config_dir, self.steam.as_deref()));
                 self.themes = themes;
                 self.plugins = plugin::list(&plugin::dirs(&self.config_dir, self.steam.as_deref()));
@@ -505,14 +509,14 @@ impl App {
             }
         });
         if let Some((ok, all)) = self.compat.filter(|c| c.1 > 0) {
-            ui.label(RichText::new(format!("{ok} von {all} Steam-Klassen des Themes gibt es in deiner Steam-Version ({} %).", ok * 100 / all)).small());
+            ui.label(RichText::new(t!("{} of {} Steam classes used by the theme exist in your Steam version ({}%).", ok, all, ok * 100 / all)).small());
         }
         ui.separator();
         if let Some(t) = self.current().cloned() {
             if !t.conditions.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label("Optionen");
-                    ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Suchen").desired_width(200.0));
+                    ui.label(t!("Options"));
+                    ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(t!("Search")).desired_width(200.0));
                 });
             }
             let options = self.config.options.entry(t.id.clone()).or_default();
@@ -530,7 +534,7 @@ impl App {
                         continue;
                     }
                     ui.add_space(8.0);
-                    ui.strong(if g.is_empty() { "Allgemein" } else { g });
+                    ui.strong(if g.is_empty() { t!("General") } else { g });
                     for c in items {
                         let now = t.value(c, options).to_string();
                         ui.horizontal(|ui| {
@@ -544,7 +548,7 @@ impl App {
                                 if r.changed() {
                                     options.insert(c.name.clone(), v.to_string());
                                 }
-                                // Erst beim Loslassen anwenden, sonst wird bei jedem Pixel neu gebaut.
+                                // Only apply when released, otherwise everything would be rebuilt for every pixel.
                                 changed |= r.drag_stopped() || (r.changed() && !r.dragged());
                             } else {
                                 let mut v = now.clone();
@@ -563,7 +567,7 @@ impl App {
                 }
             });
         } else if self.themes.is_empty() {
-            ui.label("Keine Themes gefunden. Omnivapor liest die Themes aus dem Millennium-Ordner und aus %APPDATA%\\Omnivapor\\themes.");
+            ui.label(t!("No themes found. Omnivapor reads themes from %APPDATA%\\Omnivapor\\themes."));
         }
         if changed {
             self.push();
@@ -585,18 +589,18 @@ impl eframe::App for App {
         }
         if self.job.is_none() && self.checked.elapsed() > Duration::from_secs(10) {
             self.checked = Instant::now();
-            self.millennium = self.steam.as_deref().map_or(steam::Millennium::Absent, steam::millennium);
+            self.other = self.steam.as_deref().map_or(steam::OtherLoader::Absent, steam::other_loader);
         }
         egui::Panel::bottom("log").resizable(true).default_size(110.0).show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.strong("Protokoll");
+                ui.strong(t!("Log"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Lizenzen").on_hover_text("Lizenzen der enthaltenen Pakete").clicked() {
+                    if ui.small_button(t!("Licenses")).on_hover_text(t!("Licenses of the included packages")).clicked() {
                         self.error = show_licenses(&self.config_dir).err().unwrap_or_default();
                     }
-                    let look = ui.checkbox(&mut self.config.look, "Nach Updates suchen");
-                    if look.on_hover_text("Fragt einmal am Tag bei GitHub nach einer neuen Fassung. Eingespielt wird erst nach deinem Klick.").changed() {
+                    let look = ui.checkbox(&mut self.config.look, t!("Check for updates"));
+                    if look.on_hover_text(t!("Asks GitHub for a new version once a day. It is only installed after you click.")).changed() {
                         self.asked = None;
                         self.push();
                     }
@@ -619,42 +623,43 @@ impl eframe::App for App {
     }
 }
 
-/// Startet das Hintergrundprogramm, bei eingerichtetem Autostart die fest installierte Fassung.
+/// Starts the background program, the installed one if autostart is set up.
 fn start_background(a: &Args, auto: bool) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = if auto { autostart::installed_exe().filter(|p| p.is_file()).unwrap_or(me) } else { me };
     background::start(&exe, a)
 }
 
-/// Installiert diese Fassung fest und lässt sie das Hintergrundprogramm übernehmen.
+/// Installs this version and lets it take over the background program.
 fn autostart_on(a: &Args, steam: &Path) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let current = autostart::installed_exe().is_some_and(|p| autostart::same(&me, &p));
     if !current || !background::is_running(&a.config) {
         if !background::stop(&a.config) {
-            return Err("Das laufende Hintergrundprogramm ließ sich nicht beenden.".into());
+            return Err(t!("The running background program could not be stopped.").into());
         }
         let exe = autostart::install()?;
         background::start(&exe, a)?;
     }
+    autostart::remember_version();
     autostart::enable(steam)
 }
 
-/// Öffnet die Lizenztexte in dem Programm, das für Textdateien eingestellt ist.
+/// Opens the license texts in whatever program is set for text files.
 fn show_licenses(dir: &Path) -> Result<(), String> {
-    let file = dir.join("lizenzen.txt");
-    std::fs::write(&file, include_str!("../data/lizenzen.txt")).map_err(|e| e.to_string())?;
+    let file = dir.join("licenses.txt");
+    std::fs::write(&file, include_str!("../data/licenses.txt")).map_err(|e| e.to_string())?;
     let open = if cfg!(windows) { "explorer" } else { "xdg-open" };
     std::process::Command::new(open).arg(file).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Holt ein schon offenes Einstellungsfenster nach vorn.
+/// Brings a settings window that is already open to the front.
 fn focus_window() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
         let t: Vec<u16> = "Omnivapor\0".encode_utf16().collect();
-        // SAFETY: t ist nullterminiert und lebt bis nach dem Aufruf.
+        // SAFETY: t is null-terminated and outlives the call.
         unsafe {
             let h = FindWindowW(std::ptr::null(), t.as_ptr());
             if !h.is_null() {
@@ -667,8 +672,8 @@ fn focus_window() {
 
 fn main() {
     let mut a = args();
-    if !umzug::run(&mut a) {
-        return;
+    if !a.check {
+        a.note = migrate::run(&a.config).err().or(a.note);
     }
     if a.background {
         background::run(a);
@@ -686,16 +691,22 @@ fn main() {
         }
         return;
     }
-    let Some(window) = background::lock(&a.config, "fenster.lock") else {
+    let auto = steam.as_deref().is_some_and(autostart::enabled);
+    if auto && autostart::installed_is_newer() {
+        // An old download was opened. It must not replace the newer installed version.
+        if autostart::installed_exe().is_some_and(|e| window_command(&e, &a).spawn().is_ok()) {
+            return;
+        }
+    }
+    let Some(window) = background::lock(&a.config, "window.lock") else {
         focus_window();
         return;
     };
     if !a.config.join("config.json").exists() {
         let _ = config.save(&a.config);
     }
-    let auto = steam.as_deref().is_some_and(autostart::enabled);
     let ready = match &steam {
-        // Eine neuere heruntergeladene Fassung ersetzt die installierte.
+        // A newer downloaded version replaces the installed one.
         Some(s) if auto => autostart_on(&a, s),
         _ if background::is_running(&a.config) => Ok(()),
         _ => start_background(&a, false),
@@ -715,13 +726,13 @@ fn main() {
     let chosen = Arc::new(Mutex::new(None));
     let c = chosen.clone();
     let r = eframe::run_native("Omnivapor", native, Box::new(move |_| Ok(Box::new(App::new(b, notes, config, s, themes, c)))));
-    // Ohne Autostart gilt wie bisher: Fenster zu, Theme weg.
+    // Without autostart, closing the window also removes the theme.
     if !steam.as_deref().is_some_and(autostart::enabled) {
         background::stop(&a.config);
     }
     let failed = r.is_err();
     if let Err(e) = r {
-        let _ = std::fs::write(a.config.join("fehler.txt"), e.to_string());
+        let _ = std::fs::write(a.config.join("error.txt"), e.to_string());
     }
     let update = chosen.lock().unwrap().take();
     if let Some(u) = update {
@@ -729,7 +740,7 @@ fn main() {
         drop(window);
         update::apply(&u, &a);
     } else if failed {
-        // Daran erkennt die vorige Fassung nach einem Update, dass diese hier nicht läuft.
+        // This tells the previous version after an update that this one does not run.
         std::process::exit(1);
     }
 }

@@ -1,9 +1,9 @@
--- Stellt Plugins die Module bereit, die sie von Millennium kennen.
+-- Provides the modules plugins know.
 local lib, ask, log, find, steam, version = ...
 local native = lib.native
 jit.off()
 
--- Die Standardausgabe gehört der Verbindung zu Omnivapor.
+-- Standard output belongs to the connection to Omnivapor.
 io.output(io.stderr)
 io.stdout = io.stderr
 function print(...)
@@ -160,7 +160,7 @@ function datetime.parse(s, f)
 end
 
 local listeners = {}
-function __sidecar_config(key, value)
+function __omnivapor_config(key, value)
   for f, only in pairs(listeners) do
     if only == true or only == key then f(key, value) end
   end
@@ -169,7 +169,7 @@ local function done(v, e)
   if e then return false, e end
   return true
 end
-local millennium = {
+local host = {
   config = {
     get = function(k) return ask("config_get", { key = k }) end,
     set = function(k, v) return done(ask("config_set", { key = k, value = v })) end,
@@ -183,15 +183,15 @@ local millennium = {
     end,
   },
 }
-function millennium.ready() return true end
-function millennium.version() return version end
-function millennium.steam_path() return steam end
-function millennium.get_install_path() return lib.fs.join(steam, "millennium") end
-function millennium.is_plugin_enabled(n) return ask("enabled", { name = n }) == true end
-function millennium.call_frontend_method(n, args) return ask("frontend", { method = n, args = args or {} }) end
-function millennium.get_user_settings() end
-function millennium.set_user_settings_key() end
-function millennium.cmp_version(a, b)
+function host.ready() return true end
+function host.version() return version end
+function host.steam_path() return steam end
+function host.get_install_path() return lib.fs.join(steam, "millennium") end
+function host.is_plugin_enabled(n) return ask("enabled", { name = n }) == true end
+function host.call_frontend_method(n, args) return ask("frontend", { method = n, args = args or {} }) end
+function host.get_user_settings() end
+function host.set_user_settings_key() end
+function host.cmp_version(a, b)
   local function parts(v)
     local x, y, z = tostring(v):match("^v?(%d+)%.(%d+)%.(%d+)")
     return x and { tonumber(x), tonumber(y), tonumber(z) }
@@ -206,15 +206,15 @@ end
 local function add(css)
   return function(path, pattern)
     local id, e = ask("browser_add", { css = css, path = path, pattern = pattern or ".*" })
-    if not id then log("warn", "Datei für Webseiten: " .. tostring(e)) end
+    if not id then log("warn", "file for web pages: " .. tostring(e)) end
     return id or 0
   end
 end
-millennium.add_browser_css, millennium.add_browser_js = add(true), add(false)
-function millennium.remove_browser_module(id) return ask("browser_remove", { id = id }) == true end
+host.add_browser_css, host.add_browser_js = add(true), add(false)
+function host.remove_browser_module(id) return ask("browser_remove", { id = id }) == true end
 
-local modules = { json = json, cjson = json, millennium = millennium, http = http, utils = utils, logger = logger,
+local modules = { json = json, cjson = json, omnivapor = host, millennium = host, http = http, utils = utils, logger = logger,
   fs = lib.fs, regex = lib.regex, datetime = datetime }
 for n, m in pairs(modules) do package.preload[n] = function() return m end end
--- Wie bei Millennium gehen die eingebauten Module vor, dann kommen die Dateien des Plugins.
+-- The built-in modules come first, then the files of the plugin.
 table.insert(package.loaders, 2, find)

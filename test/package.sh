@@ -1,10 +1,10 @@
 #!/bin/sh
-# Baut die Windows-Fassung und legt sie als Update-Paket ab: test/paket.sh <Zielordner> "<Was ist neu?>"
+# Builds the Windows version and stores it as an update package: test/package.sh <target folder> "<what is new?>"
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release --target x86_64-pc-windows-gnu
 mkdir -p "$1"
-cp target/x86_64-pc-windows-gnu/release/omnivapor.exe "$1/omnivapor.exe"
+cp "${CARGO_TARGET_DIR:-target}"/x86_64-pc-windows-gnu/release/omnivapor.exe "$1/omnivapor.exe"
 python3 - "$1" "$2" <<'PY'
 import hashlib, json, re, sys
 to, notes = sys.argv[1:]

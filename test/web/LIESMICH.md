@@ -1,1 +1,0 @@
-Prüft Plugins auf nachgestellten Shop- und Community-Seiten. `real.js` liefert dazu Steams echte Oberflächendateien und die Testseiten aus, `t.sh` startet alles, `voll.sh` geht die Fälle durch. `pruefer` ist ein Plugin nur für diesen Test. `bundle.mjs <Quelle> <Ziel>` baut den Webteil eines fremden Plugins ohne dessen Abhängigkeiten. Die Pfade unter `/tmp` sind anzupassen.

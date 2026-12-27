@@ -1,4 +1,4 @@
-// node bundle2.mjs <Quelle> <Ziel>: baut Oberfläche und Webteil wie ttc, ohne die Abhängigkeiten des Plugins zu installieren.
+// node bundle.mjs <source> <target>: builds interface and web part like ttc, without installing the plugin's dependencies.
 import {createRequire} from 'module';import fs from 'fs';
 const {build}=createRequire('/tmp/sdk/x.js')('esbuild');
 const [src,out]=process.argv.slice(2);const pj=JSON.parse(fs.readFileSync(src+'/plugin.json'));const n=JSON.stringify(pj.name);
