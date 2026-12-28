@@ -51,6 +51,10 @@ pub fn find() -> Option<Update> {
 
 /// Downloads a file from a release.
 fn get(path: &str, limit: u64) -> Result<Vec<u8>, String> {
+    fetch(&format!("{}/releases/{path}", env!("CARGO_PKG_REPOSITORY")), limit)
+}
+
+pub fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     use ureq::tls::{RootCerts, TlsConfig};
     let agent = ureq::Agent::config_builder()
         .https_only(true)
@@ -60,8 +64,7 @@ fn get(path: &str, limit: u64) -> Result<Vec<u8>, String> {
         .user_agent("Omnivapor")
         .build()
         .new_agent();
-    let url = format!("{}/releases/{path}", env!("CARGO_PKG_REPOSITORY"));
-    let mut r = agent.get(&url).call().map_err(|e| e.to_string())?;
+    let mut r = agent.get(url).call().map_err(|e| e.to_string())?;
     r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| e.to_string())
 }
 

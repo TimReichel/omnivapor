@@ -33,6 +33,7 @@ pub struct Theme {
     pub id: String,
     pub name: String,
     pub author: String,
+    pub version: String,
     pub dir: PathBuf,
     pub conditions: Vec<Condition>,
     data: Value,
@@ -133,7 +134,7 @@ impl Theme {
             n if n.is_empty() => id.clone(),
             n => n,
         };
-        Ok(Theme { id, name, author: text(&data["author"]), dir: dir.to_path_buf(), conditions, data })
+        Ok(Theme { id, name, author: text(&data["author"]), version: text(&data["version"]), dir: dir.to_path_buf(), conditions, data })
     }
 
     pub fn value<'a>(&'a self, c: &'a Condition, options: &'a Options) -> &'a str {

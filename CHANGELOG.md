@@ -1,3 +1,6 @@
+## 0.11.0
+New catalog: install and update themes and plugins in the window with one click.
+
 ## 0.10.0
 Themes can now have Omnivapor recolor Steam's own interface, store and community pages instead of shipping copies of Steam's files. Randlos 1.4 needs this version.
 

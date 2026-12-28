@@ -3,6 +3,7 @@
 mod lang;
 mod autostart;
 mod background;
+mod catalog;
 mod css;
 mod engine;
 mod heal;
@@ -19,6 +20,7 @@ mod update;
 use eframe::egui::{self, Color32, RichText};
 use background::Report;
 use serde_json::{json, Value};
+use catalog::{Item, Kind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -202,6 +204,12 @@ struct App {
     load: Option<Receiver<Result<update::Update, String>>>,
     /// Chosen update. It is installed as soon as the window is closed.
     chosen: Arc<Mutex<Option<update::Update>>>,
+    /// Whether the catalog is shown instead of what is installed.
+    browse: bool,
+    catalog: Vec<Item>,
+    catalog_rx: Option<Receiver<Result<Vec<Item>, String>>>,
+    catalog_asked: Option<Instant>,
+    catalog_error: String,
 }
 
 fn theme_dirs(config: &Path, steam: Option<&Path>) -> Vec<PathBuf> {
@@ -243,6 +251,7 @@ impl App {
             args, notes, auto, report: Report::default(), running: true, polled: None, config, config_dir, steam, themes, other,
             compat: None, compat_rx: None, checked: Instant::now(), job: None, error: String::new(), filter: String::new(),
             update: update::find(), looked: Instant::now(), online: None, online_rx: None, asked: None, load: None, chosen,
+            browse: false, catalog: Vec::new(), catalog_rx: None, catalog_asked: None, catalog_error: String::new(),
         };
         a.measure();
         a
@@ -478,6 +487,134 @@ impl App {
         self.plugins.iter().filter(|p| p.problem.is_none() && self.config.plugins.contains(&p.id)).count()
     }
 
+    /// Reads themes and plugins again, here and in the background program.
+    fn reload(&mut self) {
+        let (themes, bad) = theme::list(&theme_dirs(&self.config_dir, self.steam.as_deref()));
+        self.themes = themes;
+        self.plugins = plugin::list(&plugin::dirs(&self.config_dir, self.steam.as_deref()));
+        self.notes = bad;
+        self.config.reload += 1;
+        self.measure();
+        self.push();
+    }
+
+    /// Loads the catalog once a day, or as soon as it is opened if the daily search is off.
+    fn poll_catalog(&mut self) {
+        if (self.config.look || self.browse) && self.catalog_rx.is_none() && self.catalog_asked.is_none_or(|t| t.elapsed() > update::PAUSE) {
+            self.catalog_asked = Some(Instant::now());
+            let (tx, rx) = channel();
+            std::thread::spawn(move || tx.send(catalog::load()));
+            self.catalog_rx = Some(rx);
+        }
+        if let Some(r) = self.catalog_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.catalog_rx = None;
+            self.catalog_error = r.map(|l| self.catalog = l).err().unwrap_or_default();
+        }
+    }
+
+    /// Everything in the catalog that is installed in an older version, with the folders.
+    fn updates(&self) -> Vec<(Item, Vec<PathBuf>)> {
+        let old = |i: &Item| match i.state(&self.themes, &self.plugins) {
+            catalog::State::Old(dirs) if i.too_new().is_none() => Some((i.clone(), dirs)),
+            _ => None,
+        };
+        self.catalog.iter().filter_map(old).collect()
+    }
+
+    fn install(&mut self, item: &Item) {
+        self.error = item.install(&self.config_dir).err().unwrap_or_default();
+        if self.error.is_empty() {
+            if item.kind == Kind::Plugin && !self.config.plugins.contains(&item.id) {
+                self.config.plugins.push(item.id.clone());
+            }
+            self.reload();
+        }
+    }
+
+    fn update_items(&mut self, items: &[(Item, Vec<PathBuf>)]) {
+        let failed: Vec<String> = items.iter().flat_map(|(i, dirs)| dirs.iter().filter_map(|d| i.write(d).err())).collect();
+        self.error = failed.join("\n");
+        self.reload();
+    }
+
+    fn catalog(&mut self, ui: &mut egui::Ui) {
+        if self.catalog_rx.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("Loading the catalog …"));
+            });
+        } else if !self.catalog_error.is_empty() {
+            ui.colored_label(Color32::from_rgb(230, 90, 80), &self.catalog_error);
+            if ui.button(t!("Try again")).clicked() {
+                self.catalog_asked = None;
+            }
+        }
+        let updates = self.updates();
+        if updates.len() > 1 && ui.button(t!("Update all")).clicked() {
+            self.update_items(&updates);
+        }
+        let items = self.catalog.clone();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (kind, title) in [(Kind::Theme, t!("Themes")), (Kind::Plugin, t!("Plugins"))] {
+                if !items.iter().any(|i| i.kind == kind) {
+                    continue;
+                }
+                ui.add_space(8.0);
+                ui.heading(title);
+                if kind == Kind::Plugin {
+                    ui.label(RichText::new(t!("Plugins have the same rights as programs on your PC. They are switched on right after installing.")).small());
+                }
+                for i in items.iter().filter(|i| i.kind == kind) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.strong(&i.name);
+                        ui.weak(&i.version);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.action(ui, i));
+                    });
+                    ui.label(&i.description);
+                    ui.separator();
+                }
+            }
+        });
+    }
+
+    /// The button of an entry in the catalog, or why there is none.
+    fn action(&mut self, ui: &mut egui::Ui, i: &Item) {
+        let state = i.state(&self.themes, &self.plugins);
+        match (state, i.too_new()) {
+            (catalog::State::Taken, _) => {
+                ui.weak(t!("Name in use")).on_hover_text(t!("Something else with the same name is installed. It is not replaced."));
+            }
+            (catalog::State::New | catalog::State::Old(_), Some(v)) => {
+                ui.weak(t!("Needs Omnivapor {}", v));
+            }
+            (catalog::State::New, None) => {
+                if ui.button(t!("Install")).clicked() {
+                    self.install(i);
+                }
+            }
+            (catalog::State::Old(dirs), None) => {
+                if ui.button(RichText::new(t!("Update")).strong()).clicked() {
+                    self.update_items(&[(i.clone(), dirs)]);
+                }
+            }
+            (catalog::State::Current, _) if i.kind == Kind::Plugin => {
+                ui.weak(t!("Installed"));
+            }
+            (catalog::State::Current, _) => {
+                let id = self.themes.iter().find(|t| t.id.eq_ignore_ascii_case(&i.id)).map(|t| t.id.clone()).unwrap_or_default();
+                if self.config.enabled && self.config.theme == id {
+                    ui.weak(t!("In use"));
+                } else if ui.button(t!("Use")).clicked() {
+                    self.config.theme = id;
+                    self.config.enabled = true;
+                    self.measure();
+                    self.push();
+                }
+            }
+        }
+    }
+
     fn themes(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -500,13 +637,7 @@ impl App {
                 self.measure();
             }
             if ui.button(t!("Reload")).on_hover_text(t!("Reads themes and plugins again")).clicked() {
-                let (themes, bad) = theme::list(&theme_dirs(&self.config_dir, self.steam.as_deref()));
-                self.themes = themes;
-                self.plugins = plugin::list(&plugin::dirs(&self.config_dir, self.steam.as_deref()));
-                self.notes = bad;
-                self.config.reload += 1;
-                self.measure();
-                changed = true;
+                self.reload();
             }
         });
         if let Some((ok, all)) = self.compat.filter(|c| c.1 > 0) {
@@ -568,7 +699,7 @@ impl App {
                 }
             });
         } else if self.themes.is_empty() {
-            ui.label(t!("No themes found. Omnivapor reads themes from %APPDATA%\\Omnivapor\\themes."));
+            ui.label(t!("No themes installed. You find some in the catalog. Your own belong in %APPDATA%\\Omnivapor\\themes."));
         }
         if changed {
             self.push();
@@ -601,8 +732,9 @@ impl eframe::App for App {
                         self.error = show_licenses(&self.config_dir).err().unwrap_or_default();
                     }
                     let look = ui.checkbox(&mut self.config.look, t!("Check for updates"));
-                    if look.on_hover_text(t!("Asks GitHub for a new version once a day. It is only installed after you click.")).changed() {
+                    if look.on_hover_text(t!("Asks GitHub once a day for new versions of Omnivapor and of the themes and plugins in the catalog. They are only installed after you click.")).changed() {
                         self.asked = None;
+                        self.catalog_asked = None;
                         self.push();
                     }
                     ui.label(concat!("Omnivapor ", env!("CARGO_PKG_VERSION")));
@@ -617,8 +749,24 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
             ui.separator();
-            self.plugins(ui);
-            self.themes(ui);
+            self.poll_catalog();
+            let updates = self.updates().len();
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.browse, false, t!("Installed"));
+                let label = match updates {
+                    0 => t!("Catalog").to_string(),
+                    1 => t!("Catalog (1 update)").to_string(),
+                    n => t!("Catalog ({} updates)", n),
+                };
+                ui.selectable_value(&mut self.browse, true, label);
+            });
+            ui.separator();
+            if self.browse {
+                self.catalog(ui);
+            } else {
+                self.plugins(ui);
+                self.themes(ui);
+            }
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }

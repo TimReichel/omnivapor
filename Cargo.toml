@@ -1,6 +1,6 @@
 [package]
 name = "omnivapor"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Loads themes and plugins into the Steam client without hooking into the Steam process"
 license = "MIT"
@@ -14,6 +14,8 @@ tungstenite = "0.30"
 fancy-regex = "0.16"
 base64 = "0.22"
 sha2 = "0.10"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 mlua = { version = "0.11", features = ["luajit", "vendored"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip", "socks-proxy"] }
 
