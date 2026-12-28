@@ -1,4 +1,4 @@
-## 0.11.2
+## 0.11.3
 New catalog: install, update and uninstall themes and plugins in the window.
 
 ## 0.10.1

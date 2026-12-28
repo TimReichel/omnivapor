@@ -134,5 +134,9 @@
   "Uninstall {}?": "{} deinstallieren?",
   "Cancel": "Abbrechen",
   "The folder goes to the recycle bin. Saved settings and data are kept in case you install it again.": "Der Ordner kommt in den Papierkorb. Gespeicherte Einstellungen und Daten bleiben, falls du es wieder installierst.",
-  "{} could not be uninstalled: {}": "{} ließ sich nicht deinstallieren: {}"
+  "{} could not be uninstalled: {}": "{} ließ sich nicht deinstallieren: {}",
+  "Also installed": "Außerdem installiert",
+  "Not from this catalog, so Omnivapor cannot update them.": "Nicht aus diesem Katalog, deshalb kann Omnivapor sie nicht aktualisieren.",
+  "Theme": "Theme",
+  "Plugin": "Plugin"
 }

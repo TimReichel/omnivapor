@@ -447,7 +447,7 @@ impl App {
         if self.plugins.is_empty() {
             return;
         }
-        let (mut changed, mut open, mut doomed) = (false, None, None);
+        let (mut changed, mut open) = (false, None);
         egui::CollapsingHeader::new(t!("Plugins ({} of {} on)", self.active_plugins(), self.plugins.len())).default_open(true).show(ui, |ui| {
             for p in &self.plugins {
                 let mut on = p.problem.is_none() && self.config.plugins.contains(&p.id);
@@ -458,9 +458,6 @@ impl App {
                         // Not every plugin has settings, and Steam has to be running for them.
                         if on && self.report.panels.contains(&p.id) && ui.small_button(t!("Settings")).on_hover_text(t!("Opens in Steam.")).clicked() {
                             open = Some(p.id.clone());
-                        }
-                        if ui.small_button(t!("Uninstall")).clicked() {
-                            doomed = Some((Kind::Plugin, p.id.clone(), p.name.clone()));
                         }
                         r
                     })
@@ -479,7 +476,6 @@ impl App {
             }
         });
         ui.separator();
-        self.doomed = doomed.or(self.doomed.take());
         if changed {
             self.push();
         }
@@ -526,6 +522,24 @@ impl App {
             _ => None,
         };
         self.catalog.iter().filter_map(old).collect()
+    }
+
+    /// Installed themes and plugins that the catalog does not have: kind, id, name and version.
+    fn others(&self) -> Vec<(Kind, String, String, String)> {
+        let known = |kind, id: &str| {
+            let same = |i: &&Item| i.kind == kind && i.id.eq_ignore_ascii_case(id);
+            self.catalog.iter().find(same).is_some_and(|i| i.state(&self.themes, &self.plugins) != catalog::State::Taken)
+        };
+        let themes = self.themes.iter().map(|t| (Kind::Theme, t.id.clone(), t.name.clone(), t.version.clone()));
+        let plugins = self.plugins.iter().map(|p| (Kind::Plugin, p.id.clone(), p.name.clone(), p.version.clone()));
+        let mut out: Vec<(Kind, String, String, String)> = Vec::new();
+        for o in themes.chain(plugins).filter(|o| !known(o.0, &o.1)) {
+            // A second copy in another folder goes along with the first one.
+            if !out.iter().any(|x| x.0 == o.0 && x.1.eq_ignore_ascii_case(&o.1)) {
+                out.push(o);
+            }
+        }
+        out
     }
 
     fn install(&mut self, item: &Item) {
@@ -635,6 +649,27 @@ impl App {
                     ui.separator();
                 }
             }
+            // While the catalog is loading, everything would seem to come from elsewhere.
+            let others = if self.catalog_rx.is_some() { Vec::new() } else { self.others() };
+            if !others.is_empty() {
+                ui.add_space(8.0);
+                ui.heading(t!("Also installed"));
+                ui.label(RichText::new(t!("Not from this catalog, so Omnivapor cannot update them.")).small());
+            }
+            for (kind, id, name, version) in others {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.strong(&name);
+                    ui.weak(version);
+                    ui.weak(if kind == Kind::Theme { t!("Theme") } else { t!("Plugin") });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t!("Uninstall")).clicked() {
+                            self.doomed = Some((kind, id, name.clone()));
+                        }
+                    });
+                });
+                ui.separator();
+            }
         });
     }
 
@@ -689,7 +724,7 @@ impl App {
                 .changed();
             let name = self.current().map_or(t!("No theme").to_string(), |t| t.name.clone());
             let before = self.config.theme.clone();
-            egui::ComboBox::from_id_salt("theme").selected_text(name).width(200.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("theme").selected_text(name).width(260.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.config.theme, String::new(), t!("No theme"));
                 for t in &self.themes {
                     let label = if t.author.is_empty() { t.name.clone() } else { format!("{} ({})", t.name, t.author) };
@@ -702,12 +737,6 @@ impl App {
             }
             if ui.button(t!("Reload")).on_hover_text(t!("Reads themes and plugins again")).clicked() {
                 self.reload();
-            }
-            if let Some(t) = self.current() {
-                let doomed = (Kind::Theme, t.id.clone(), t.name.clone());
-                if ui.button(t!("Uninstall")).clicked() {
-                    self.doomed = Some(doomed);
-                }
             }
         });
         if let Some((ok, all)) = self.compat.filter(|c| c.1 > 0) {
@@ -937,7 +966,7 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_title("Omnivapor")
             .with_inner_size([640.0, 740.0])
-            .with_min_inner_size([610.0, 420.0])
+            .with_min_inner_size([560.0, 420.0])
             .with_icon(egui::IconData { rgba: icon(64), width: 64, height: 64 }),
         ..Default::default()
     };
