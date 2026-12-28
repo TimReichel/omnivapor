@@ -1,3 +1,6 @@
+## 0.11.3
+New catalog: install, update and uninstall themes and plugins in the window.
+
 ## 0.10.1
 Plugins no longer lose what they show in Steam when you switch from Big Picture back to the desktop.
 

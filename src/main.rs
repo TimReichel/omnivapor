@@ -3,6 +3,7 @@
 mod lang;
 mod autostart;
 mod background;
+mod catalog;
 mod css;
 mod engine;
 mod heal;
@@ -19,6 +20,7 @@ mod update;
 use eframe::egui::{self, Color32, RichText};
 use background::Report;
 use serde_json::{json, Value};
+use catalog::{Item, Kind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -202,6 +204,15 @@ struct App {
     load: Option<Receiver<Result<update::Update, String>>>,
     /// Chosen update. It is installed as soon as the window is closed.
     chosen: Arc<Mutex<Option<update::Update>>>,
+    /// Whether the catalog is shown instead of what is installed.
+    browse: bool,
+    catalog: Vec<Item>,
+    catalog_rx: Option<Receiver<Result<Vec<Item>, String>>>,
+    catalog_asked: Option<Instant>,
+    catalog_error: String,
+    /// What should be uninstalled, until the question is answered: kind, id and name.
+    doomed: Option<(Kind, String, String)>,
+    removal: Option<Receiver<Result<(), String>>>,
 }
 
 fn theme_dirs(config: &Path, steam: Option<&Path>) -> Vec<PathBuf> {
@@ -243,6 +254,7 @@ impl App {
             args, notes, auto, report: Report::default(), running: true, polled: None, config, config_dir, steam, themes, other,
             compat: None, compat_rx: None, checked: Instant::now(), job: None, error: String::new(), filter: String::new(),
             update: update::find(), looked: Instant::now(), online: None, online_rx: None, asked: None, load: None, chosen,
+            browse: false, catalog: Vec::new(), catalog_rx: None, catalog_asked: None, catalog_error: String::new(), doomed: None, removal: None,
         };
         a.measure();
         a
@@ -478,6 +490,230 @@ impl App {
         self.plugins.iter().filter(|p| p.problem.is_none() && self.config.plugins.contains(&p.id)).count()
     }
 
+    /// Reads themes and plugins again, here and in the background program.
+    fn reload(&mut self) {
+        let (themes, bad) = theme::list(&theme_dirs(&self.config_dir, self.steam.as_deref()));
+        self.themes = themes;
+        self.plugins = plugin::list(&plugin::dirs(&self.config_dir, self.steam.as_deref()));
+        self.notes = bad;
+        self.config.reload += 1;
+        self.measure();
+        self.push();
+    }
+
+    /// Loads the catalog once a day, or as soon as it is opened if the daily search is off.
+    fn poll_catalog(&mut self) {
+        if (self.config.look || self.browse) && self.catalog_rx.is_none() && self.catalog_asked.is_none_or(|t| t.elapsed() > update::PAUSE) {
+            self.catalog_asked = Some(Instant::now());
+            let (tx, rx) = channel();
+            std::thread::spawn(move || tx.send(catalog::load()));
+            self.catalog_rx = Some(rx);
+        }
+        if let Some(r) = self.catalog_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.catalog_rx = None;
+            self.catalog_error = r.map(|l| self.catalog = l).err().unwrap_or_default();
+        }
+    }
+
+    /// Everything in the catalog that is installed in an older version, with the folders.
+    fn updates(&self) -> Vec<(Item, Vec<PathBuf>)> {
+        let old = |i: &Item| match i.state(&self.themes, &self.plugins) {
+            catalog::State::Old(dirs) if i.too_new().is_none() => Some((i.clone(), dirs)),
+            _ => None,
+        };
+        self.catalog.iter().filter_map(old).collect()
+    }
+
+    /// Installed themes and plugins that the catalog does not have: kind, id, name and version.
+    fn others(&self) -> Vec<(Kind, String, String, String)> {
+        let known = |kind, id: &str| {
+            let same = |i: &&Item| i.kind == kind && i.id.eq_ignore_ascii_case(id);
+            self.catalog.iter().find(same).is_some_and(|i| i.state(&self.themes, &self.plugins) != catalog::State::Taken)
+        };
+        let themes = self.themes.iter().map(|t| (Kind::Theme, t.id.clone(), t.name.clone(), t.version.clone()));
+        let plugins = self.plugins.iter().map(|p| (Kind::Plugin, p.id.clone(), p.name.clone(), p.version.clone()));
+        let mut out: Vec<(Kind, String, String, String)> = Vec::new();
+        for o in themes.chain(plugins).filter(|o| !known(o.0, &o.1)) {
+            // A second copy in another folder goes along with the first one.
+            if !out.iter().any(|x| x.0 == o.0 && x.1.eq_ignore_ascii_case(&o.1)) {
+                out.push(o);
+            }
+        }
+        out
+    }
+
+    fn install(&mut self, item: &Item) {
+        self.error = item.install(&self.config_dir).err().unwrap_or_default();
+        if self.error.is_empty() {
+            if item.kind == Kind::Plugin && !self.config.plugins.contains(&item.id) {
+                self.config.plugins.push(item.id.clone());
+            }
+            self.reload();
+        }
+    }
+
+    /// Asks before uninstalling, and picks up the result.
+    fn removal(&mut self, ui: &mut egui::Ui) {
+        if let Some(r) = self.removal.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.removal = None;
+            self.error = r.err().unwrap_or_default();
+            self.reload();
+        }
+        if self.removal.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("Uninstalling …"));
+            });
+            self.doomed = None;
+        }
+        let Some((kind, id, name)) = self.doomed.clone() else { return };
+        let (mut yes, mut no) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("uninstall")).show(ui.ctx(), |ui| {
+            ui.set_max_width(320.0);
+            ui.heading(t!("Uninstall {}?", name));
+            ui.label(t!("The folder goes to the recycle bin. Saved settings and data are kept in case you install it again."));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                yes = ui.button(t!("Uninstall")).clicked();
+                no = ui.button(t!("Cancel")).clicked();
+            });
+        });
+        if yes {
+            self.uninstall(kind, &id, &name);
+        }
+        if yes || no || r.should_close() {
+            self.doomed = None;
+        }
+    }
+
+    fn uninstall(&mut self, kind: Kind, id: &str, name: &str) {
+        let steam = self.steam.as_deref();
+        let dirs = match kind {
+            Kind::Theme => theme_dirs(&self.config_dir, steam),
+            Kind::Plugin => plugin::dirs(&self.config_dir, steam),
+        };
+        // Off first, so that nothing in Steam still uses it.
+        match kind {
+            Kind::Theme if self.config.theme == id => self.config.theme.clear(),
+            Kind::Theme => {}
+            Kind::Plugin => self.config.plugins.retain(|p| p != id),
+        }
+        self.push();
+        let (tx, rx) = channel();
+        let (id, name) = (id.to_string(), name.to_string());
+        std::thread::spawn(move || tx.send(catalog::remove(&catalog::copies(kind, &id, &dirs)).map_err(|e| t!("{} could not be uninstalled: {}", name, e))));
+        self.removal = Some(rx);
+    }
+
+    fn update_items(&mut self, items: &[(Item, Vec<PathBuf>)]) {
+        let failed: Vec<String> = items.iter().flat_map(|(i, dirs)| dirs.iter().filter_map(|d| i.write(d).err())).collect();
+        self.error = failed.join("\n");
+        self.reload();
+    }
+
+    fn catalog(&mut self, ui: &mut egui::Ui) {
+        if self.catalog_rx.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("Loading the catalog …"));
+            });
+        } else if !self.catalog_error.is_empty() {
+            ui.colored_label(Color32::from_rgb(230, 90, 80), &self.catalog_error);
+            if ui.button(t!("Try again")).clicked() {
+                self.catalog_asked = None;
+            }
+        }
+        let updates = self.updates();
+        if updates.len() > 1 && ui.button(t!("Update all")).clicked() {
+            self.update_items(&updates);
+        }
+        let items = self.catalog.clone();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for (kind, title) in [(Kind::Theme, t!("Themes")), (Kind::Plugin, t!("Plugins"))] {
+                if !items.iter().any(|i| i.kind == kind) {
+                    continue;
+                }
+                ui.add_space(8.0);
+                ui.heading(title);
+                if kind == Kind::Plugin {
+                    ui.label(RichText::new(t!("Plugins have the same rights as programs on your PC. They are switched on right after installing.")).small());
+                }
+                for i in items.iter().filter(|i| i.kind == kind) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.strong(&i.name);
+                        ui.weak(&i.version);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.action(ui, i));
+                    });
+                    ui.label(&i.description);
+                    ui.separator();
+                }
+            }
+            // While the catalog is loading, everything would seem to come from elsewhere.
+            let others = if self.catalog_rx.is_some() { Vec::new() } else { self.others() };
+            if !others.is_empty() {
+                ui.add_space(8.0);
+                ui.heading(t!("Also installed"));
+                ui.label(RichText::new(t!("Not from this catalog, so Omnivapor cannot update them.")).small());
+            }
+            for (kind, id, name, version) in others {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.strong(&name);
+                    ui.weak(version);
+                    ui.weak(if kind == Kind::Theme { t!("Theme") } else { t!("Plugin") });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t!("Uninstall")).clicked() {
+                            self.doomed = Some((kind, id, name.clone()));
+                        }
+                    });
+                });
+                ui.separator();
+            }
+        });
+    }
+
+    /// The button of an entry in the catalog, or why there is none.
+    fn action(&mut self, ui: &mut egui::Ui, i: &Item) {
+        let state = i.state(&self.themes, &self.plugins);
+        if matches!(state, catalog::State::Current | catalog::State::Old(_)) && ui.button(t!("Uninstall")).clicked() {
+            let id = self.themes.iter().find(|t| i.kind == Kind::Theme && t.id.eq_ignore_ascii_case(&i.id)).map_or(&i.id, |t| &t.id).clone();
+            self.doomed = Some((i.kind, id, i.name.clone()));
+        }
+        match (state, i.too_new()) {
+            (catalog::State::Taken, _) => {
+                ui.weak(t!("Name in use")).on_hover_text(t!("Something else with the same name is installed. It is not replaced."));
+            }
+            (catalog::State::New | catalog::State::Old(_), Some(v)) => {
+                ui.weak(t!("Needs Omnivapor {}", v));
+            }
+            (catalog::State::New, None) => {
+                if ui.button(t!("Install")).clicked() {
+                    self.install(i);
+                }
+            }
+            (catalog::State::Old(dirs), None) => {
+                if ui.button(RichText::new(t!("Update")).strong()).clicked() {
+                    self.update_items(&[(i.clone(), dirs)]);
+                }
+            }
+            (catalog::State::Current, _) if i.kind == Kind::Plugin => {
+                ui.weak(t!("Installed"));
+            }
+            (catalog::State::Current, _) => {
+                let id = self.themes.iter().find(|t| t.id.eq_ignore_ascii_case(&i.id)).map(|t| t.id.clone()).unwrap_or_default();
+                if self.config.enabled && self.config.theme == id {
+                    ui.weak(t!("In use"));
+                } else if ui.button(t!("Use")).clicked() {
+                    self.config.theme = id;
+                    self.config.enabled = true;
+                    self.measure();
+                    self.push();
+                }
+            }
+        }
+    }
+
     fn themes(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -500,13 +736,7 @@ impl App {
                 self.measure();
             }
             if ui.button(t!("Reload")).on_hover_text(t!("Reads themes and plugins again")).clicked() {
-                let (themes, bad) = theme::list(&theme_dirs(&self.config_dir, self.steam.as_deref()));
-                self.themes = themes;
-                self.plugins = plugin::list(&plugin::dirs(&self.config_dir, self.steam.as_deref()));
-                self.notes = bad;
-                self.config.reload += 1;
-                self.measure();
-                changed = true;
+                self.reload();
             }
         });
         if let Some((ok, all)) = self.compat.filter(|c| c.1 > 0) {
@@ -568,7 +798,7 @@ impl App {
                 }
             });
         } else if self.themes.is_empty() {
-            ui.label(t!("No themes found. Omnivapor reads themes from %APPDATA%\\Omnivapor\\themes."));
+            ui.label(t!("No themes installed. You find some in the catalog. Your own belong in %APPDATA%\\Omnivapor\\themes."));
         }
         if changed {
             self.push();
@@ -601,8 +831,9 @@ impl eframe::App for App {
                         self.error = show_licenses(&self.config_dir).err().unwrap_or_default();
                     }
                     let look = ui.checkbox(&mut self.config.look, t!("Check for updates"));
-                    if look.on_hover_text(t!("Asks GitHub for a new version once a day. It is only installed after you click.")).changed() {
+                    if look.on_hover_text(t!("Asks GitHub once a day for new versions of Omnivapor and of the themes and plugins in the catalog. They are only installed after you click.")).changed() {
                         self.asked = None;
+                        self.catalog_asked = None;
                         self.push();
                     }
                     ui.label(concat!("Omnivapor ", env!("CARGO_PKG_VERSION")));
@@ -617,8 +848,25 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
             ui.separator();
-            self.plugins(ui);
-            self.themes(ui);
+            self.poll_catalog();
+            self.removal(ui);
+            let updates = self.updates().len();
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.browse, false, t!("Installed"));
+                let label = match updates {
+                    0 => t!("Catalog").to_string(),
+                    1 => t!("Catalog (1 update)").to_string(),
+                    n => t!("Catalog ({} updates)", n),
+                };
+                ui.selectable_value(&mut self.browse, true, label);
+            });
+            ui.separator();
+            if self.browse {
+                self.catalog(ui);
+            } else {
+                self.plugins(ui);
+                self.themes(ui);
+            }
         });
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }

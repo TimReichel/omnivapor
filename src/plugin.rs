@@ -28,6 +28,8 @@ pub struct Plugin {
     pub version: String,
     pub dir: PathBuf,
     backend: Option<PathBuf>,
+    /// Fingerprint of the Lua files, so that a changed Lua part is started again.
+    lua: u64,
     /// Why the plugin cannot run.
     pub problem: Option<String>,
 }
@@ -35,6 +37,18 @@ pub struct Plugin {
 /// A finished script of the plugin, in one of the two folders plugins use for that.
 fn built(dir: &Path, file: &str) -> Option<PathBuf> {
     [".millennium/Dist", "dist"].iter().map(|d| dir.join(d).join(file)).find(|p| p.is_file())
+}
+
+fn hash_lua(dir: &Path, h: &mut DefaultHasher) {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    all.sort();
+    for p in all {
+        if p.is_dir() {
+            hash_lua(&p, h);
+        } else if p.extension().is_some_and(|e| e == "lua") {
+            (&p, std::fs::read(&p).unwrap_or_default()).hash(h);
+        }
+    }
 }
 
 /// Opens a plugin's settings page. The script returns "open" or a reason why it did not work.
@@ -68,11 +82,17 @@ impl Plugin {
         } else {
             None
         };
+        let backend = (wants && problem.is_none()).then(|| dir.join(folder));
+        let mut lua = DefaultHasher::new();
+        if let Some(b) = &backend {
+            hash_lua(b, &mut lua);
+        }
         Some(Plugin {
+            lua: lua.finish(),
             name: Some(text("common_name")).filter(|n| !n.is_empty()).unwrap_or(id.clone()),
             description: text("description"),
             version: text("version"),
-            backend: (wants && problem.is_none()).then(|| dir.join(folder)),
+            backend,
             dir: dir.to_path_buf(),
             id,
             problem,
@@ -308,10 +328,13 @@ impl Plugins {
     /// Brings the running Lua parts in line with the selection.
     pub fn set(&mut self, wanted: Vec<Plugin>) -> Vec<Task> {
         let keep: HashSet<&str> = wanted.iter().map(|p| p.id.as_str()).collect();
-        let gone: Vec<String> = self.hosts.keys().filter(|k| !keep.contains(k.as_str())).cloned().collect();
+        // An updated plugin starts afresh.
+        let changed: HashSet<&str> = self.active.iter().filter(|a| wanted.iter().any(|p| p.id == a.id && p != *a)).map(|a| a.id.as_str()).collect();
+        let stays = |id: &str| keep.contains(id) && !changed.contains(id);
+        let gone: Vec<String> = self.hosts.keys().filter(|k| !stays(k)).cloned().collect();
+        self.crashes.retain(|k, _| stays(k));
+        self.modules.retain(|_, m| stays(&m.plugin));
         self.stop(&gone);
-        self.crashes.retain(|k, _| keep.contains(k.as_str()));
-        self.modules.retain(|_, m| keep.contains(m.plugin.as_str()));
         self.web_revision += 1;
         self.active = wanted;
         let new: Vec<Plugin> = self.active.iter().filter(|p| !self.hosts.contains_key(&p.id) && !self.crashes.contains_key(&p.id)).cloned().collect();
@@ -586,6 +609,29 @@ mod tests {
         let ok: Vec<&str> = l.iter().filter(|p| p.problem.is_none()).map(|p| p.id.as_str()).collect();
         assert_eq!(ok, ["good", "js-only"]);
         assert_eq!(l.len(), 5);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_changed_lua_part_is_started_again() {
+        let d = std::env::temp_dir().join(format!("omnivapor-lua-{}", std::process::id()));
+        let own = d.join("plugins").join("a");
+        for f in ["dist", "backend"] {
+            std::fs::create_dir_all(own.join(f)).unwrap();
+        }
+        std::fs::write(own.join("plugin.json"), r#"{"name":"a","backendType":"lua"}"#).unwrap();
+        std::fs::write(own.join("dist/index.js"), "").unwrap();
+        std::fs::write(own.join("backend/main.lua"), "return 1").unwrap();
+        let mut p = Plugins::new(&d, &d);
+        let mut run = || {
+            p.set(list(&[d.join("plugins")]));
+            p.hosts["a"].run
+        };
+        let first = run();
+        assert_eq!(run(), first, "nothing changed");
+        std::fs::write(own.join("backend/main.lua"), "return 2").unwrap();
+        assert_ne!(run(), first);
+        drop(p);
         std::fs::remove_dir_all(d).unwrap();
     }
 

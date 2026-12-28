@@ -286,6 +286,7 @@ crossbeam-utils 0.8.23 (MIT OR Apache-2.0)
 either 1.19.0 (MIT OR Apache-2.0)
 equivalent 1.0.3 (Apache-2.0 OR MIT)
 euclid 0.22.14 (MIT OR Apache-2.0)
+filetime 0.2.30 (MIT/Apache-2.0)
 find-msvc-tools 0.1.18 (MIT OR Apache-2.0)
 flate2 1.1.11 (MIT OR Apache-2.0)
 glow 0.17.0 (MIT OR Apache-2.0 OR Zlib)
@@ -314,6 +315,7 @@ scopeguard 1.2.0 (MIT OR Apache-2.0)
 smallvec 1.16.7 (MIT OR Apache-2.0)
 smol_str 0.2.2 (MIT OR Apache-2.0)
 stable_deref_trait 1.2.1 (MIT OR Apache-2.0)
+tar 0.4.47 (MIT OR Apache-2.0)
 tray-icon 0.28.0 (MIT OR Apache-2.0)
 tungstenite 0.30.0 (MIT OR Apache-2.0)
 unicode-properties 0.1.5 ((MIT OR Apache-2.0) AND Unicode-3.0)
@@ -2013,6 +2015,7 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 cc 1.15.0 (MIT OR Apache-2.0)
 cfg-if 1.0.5 (MIT OR Apache-2.0)
+filetime 0.2.30 (MIT/Apache-2.0)
 find-msvc-tools 0.1.18 (MIT OR Apache-2.0)
 jobserver 0.1.36 (MIT OR Apache-2.0)
 ================================================================================
@@ -8697,6 +8700,36 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
+tar 0.4.47 (MIT OR Apache-2.0)
+================================================================================
+
+Copyright (c) The tar-rs Project Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 tracing 0.1.45 (MIT)
