@@ -128,5 +128,11 @@
   "In use": "In Benutzung",
   "Use": "Verwenden",
   "The folder {} already exists. Nothing was changed.": "Den Ordner {} gibt es schon. Es wurde nichts geändert.",
-  "{} could not be installed: {}": "{} ließ sich nicht installieren: {}"
+  "{} could not be installed: {}": "{} ließ sich nicht installieren: {}",
+  "Uninstall": "Deinstallieren",
+  "Uninstalling …": "Wird deinstalliert …",
+  "Uninstall {}?": "{} deinstallieren?",
+  "Cancel": "Abbrechen",
+  "The folder goes to the recycle bin. Saved settings and data are kept in case you install it again.": "Der Ordner kommt in den Papierkorb. Gespeicherte Einstellungen und Daten bleiben, falls du es wieder installierst.",
+  "{} could not be uninstalled: {}": "{} ließ sich nicht deinstallieren: {}"
 }

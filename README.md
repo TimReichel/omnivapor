@@ -19,7 +19,7 @@ To remove it, untick "Start automatically with Steam", quit Omnivapor next to th
 
 If a theme renames an option in `skin.json`, `"formerly": { "name": "…", "values": { "old": "new" } }` in that option keeps the choices users have saved.
 
-The "Catalog" tab lists the themes and plugins from [omnivapor-themes](https://github.com/TimReichel/omnivapor-themes) and [omnivapor-plugins](https://github.com/TimReichel/omnivapor-plugins), as they are on the main branch there. One click installs or updates them. Updates replace the files that come with a theme or plugin, files you added yourself stay. An entry can set `"needs": "0.11"` in its `skin.json` or `plugin.json` if it requires a newer Omnivapor.
+The "Catalog" tab lists the themes and plugins from [omnivapor-themes](https://github.com/TimReichel/omnivapor-themes) and [omnivapor-plugins](https://github.com/TimReichel/omnivapor-plugins), as they are on the main branch there. One click installs or updates them. Updates replace the files that come with a theme or plugin, files you added yourself stay. "Uninstall", there and in the "Installed" tab, moves a theme or plugin to the recycle bin; its saved settings and data are kept. An entry can set `"needs": "0.11"` in its `skin.json` or `plugin.json` if it requires a newer Omnivapor.
 
 Your own themes belong in `%APPDATA%\Omnivapor\themes`, plugins in `%APPDATA%\Omnivapor\plugins`.
 

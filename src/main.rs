@@ -210,6 +210,9 @@ struct App {
     catalog_rx: Option<Receiver<Result<Vec<Item>, String>>>,
     catalog_asked: Option<Instant>,
     catalog_error: String,
+    /// What should be uninstalled, until the question is answered: kind, id and name.
+    doomed: Option<(Kind, String, String)>,
+    removal: Option<Receiver<Result<(), String>>>,
 }
 
 fn theme_dirs(config: &Path, steam: Option<&Path>) -> Vec<PathBuf> {
@@ -251,7 +254,7 @@ impl App {
             args, notes, auto, report: Report::default(), running: true, polled: None, config, config_dir, steam, themes, other,
             compat: None, compat_rx: None, checked: Instant::now(), job: None, error: String::new(), filter: String::new(),
             update: update::find(), looked: Instant::now(), online: None, online_rx: None, asked: None, load: None, chosen,
-            browse: false, catalog: Vec::new(), catalog_rx: None, catalog_asked: None, catalog_error: String::new(),
+            browse: false, catalog: Vec::new(), catalog_rx: None, catalog_asked: None, catalog_error: String::new(), doomed: None, removal: None,
         };
         a.measure();
         a
@@ -444,7 +447,7 @@ impl App {
         if self.plugins.is_empty() {
             return;
         }
-        let (mut changed, mut open) = (false, None);
+        let (mut changed, mut open, mut doomed) = (false, None, None);
         egui::CollapsingHeader::new(t!("Plugins ({} of {} on)", self.active_plugins(), self.plugins.len())).default_open(true).show(ui, |ui| {
             for p in &self.plugins {
                 let mut on = p.problem.is_none() && self.config.plugins.contains(&p.id);
@@ -455,6 +458,9 @@ impl App {
                         // Not every plugin has settings, and Steam has to be running for them.
                         if on && self.report.panels.contains(&p.id) && ui.small_button(t!("Settings")).on_hover_text(t!("Opens in Steam.")).clicked() {
                             open = Some(p.id.clone());
+                        }
+                        if ui.small_button(t!("Uninstall")).clicked() {
+                            doomed = Some((Kind::Plugin, p.id.clone(), p.name.clone()));
                         }
                         r
                     })
@@ -473,6 +479,7 @@ impl App {
             }
         });
         ui.separator();
+        self.doomed = doomed.or(self.doomed.take());
         if changed {
             self.push();
         }
@@ -531,6 +538,59 @@ impl App {
         }
     }
 
+    /// Asks before uninstalling, and picks up the result.
+    fn removal(&mut self, ui: &mut egui::Ui) {
+        if let Some(r) = self.removal.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.removal = None;
+            self.error = r.err().unwrap_or_default();
+            self.reload();
+        }
+        if self.removal.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("Uninstalling …"));
+            });
+            self.doomed = None;
+        }
+        let Some((kind, id, name)) = self.doomed.clone() else { return };
+        let (mut yes, mut no) = (false, false);
+        let r = egui::Modal::new(egui::Id::unique("uninstall")).show(ui.ctx(), |ui| {
+            ui.set_max_width(320.0);
+            ui.heading(t!("Uninstall {}?", name));
+            ui.label(t!("The folder goes to the recycle bin. Saved settings and data are kept in case you install it again."));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                yes = ui.button(t!("Uninstall")).clicked();
+                no = ui.button(t!("Cancel")).clicked();
+            });
+        });
+        if yes {
+            self.uninstall(kind, &id, &name);
+        }
+        if yes || no || r.should_close() {
+            self.doomed = None;
+        }
+    }
+
+    fn uninstall(&mut self, kind: Kind, id: &str, name: &str) {
+        let steam = self.steam.as_deref();
+        let dirs = match kind {
+            Kind::Theme => theme_dirs(&self.config_dir, steam),
+            Kind::Plugin => plugin::dirs(&self.config_dir, steam),
+        };
+        // Off first, so that nothing in Steam still uses it.
+        match kind {
+            Kind::Theme if self.config.theme == id => self.config.theme.clear(),
+            Kind::Theme => {}
+            Kind::Plugin => self.config.plugins.retain(|p| p != id),
+        }
+        self.push();
+        let (tx, rx) = channel();
+        let (id, name) = (id.to_string(), name.to_string());
+        std::thread::spawn(move || tx.send(catalog::remove(&catalog::copies(kind, &id, &dirs)).map_err(|e| t!("{} could not be uninstalled: {}", name, e))));
+        self.removal = Some(rx);
+    }
+
     fn update_items(&mut self, items: &[(Item, Vec<PathBuf>)]) {
         let failed: Vec<String> = items.iter().flat_map(|(i, dirs)| dirs.iter().filter_map(|d| i.write(d).err())).collect();
         self.error = failed.join("\n");
@@ -581,6 +641,10 @@ impl App {
     /// The button of an entry in the catalog, or why there is none.
     fn action(&mut self, ui: &mut egui::Ui, i: &Item) {
         let state = i.state(&self.themes, &self.plugins);
+        if matches!(state, catalog::State::Current | catalog::State::Old(_)) && ui.button(t!("Uninstall")).clicked() {
+            let id = self.themes.iter().find(|t| i.kind == Kind::Theme && t.id.eq_ignore_ascii_case(&i.id)).map_or(&i.id, |t| &t.id).clone();
+            self.doomed = Some((i.kind, id, i.name.clone()));
+        }
         match (state, i.too_new()) {
             (catalog::State::Taken, _) => {
                 ui.weak(t!("Name in use")).on_hover_text(t!("Something else with the same name is installed. It is not replaced."));
@@ -625,7 +689,7 @@ impl App {
                 .changed();
             let name = self.current().map_or(t!("No theme").to_string(), |t| t.name.clone());
             let before = self.config.theme.clone();
-            egui::ComboBox::from_id_salt("theme").selected_text(name).width(260.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("theme").selected_text(name).width(200.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.config.theme, String::new(), t!("No theme"));
                 for t in &self.themes {
                     let label = if t.author.is_empty() { t.name.clone() } else { format!("{} ({})", t.name, t.author) };
@@ -638,6 +702,12 @@ impl App {
             }
             if ui.button(t!("Reload")).on_hover_text(t!("Reads themes and plugins again")).clicked() {
                 self.reload();
+            }
+            if let Some(t) = self.current() {
+                let doomed = (Kind::Theme, t.id.clone(), t.name.clone());
+                if ui.button(t!("Uninstall")).clicked() {
+                    self.doomed = Some(doomed);
+                }
             }
         });
         if let Some((ok, all)) = self.compat.filter(|c| c.1 > 0) {
@@ -750,6 +820,7 @@ impl eframe::App for App {
             self.header(ui);
             ui.separator();
             self.poll_catalog();
+            self.removal(ui);
             let updates = self.updates().len();
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.browse, false, t!("Installed"));
@@ -866,7 +937,7 @@ fn main() {
         viewport: egui::ViewportBuilder::default()
             .with_title("Omnivapor")
             .with_inner_size([640.0, 740.0])
-            .with_min_inner_size([560.0, 420.0])
+            .with_min_inner_size([610.0, 420.0])
             .with_icon(egui::IconData { rgba: icon(64), width: 64, height: 64 }),
         ..Default::default()
     };

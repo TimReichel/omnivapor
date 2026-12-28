@@ -1,6 +1,6 @@
 [package]
 name = "omnivapor"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2021"
 description = "Loads themes and plugins into the Steam client without hooking into the Steam process"
 license = "MIT"
@@ -22,7 +22,7 @@ ureq = { version = "3", default-features = false, features = ["rustls", "platfor
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 tray-icon = { version = "0.28", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 2

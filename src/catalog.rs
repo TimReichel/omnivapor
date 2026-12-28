@@ -5,6 +5,7 @@ use crate::theme::Theme;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -145,6 +146,56 @@ impl Item {
     }
 }
 
+/// Every folder that holds the theme or plugin. There can be a copy in the settings folder and one in the Steam folder.
+pub fn copies(kind: Kind, id: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    match kind {
+        Kind::Theme => crate::theme::list(dirs).0.into_iter().filter(|t| t.id.eq_ignore_ascii_case(id)).map(|t| t.dir).collect(),
+        // One by one, because the list leaves out further copies.
+        Kind::Plugin => dirs.iter().flat_map(|d| crate::plugin::list(std::slice::from_ref(d))).filter(|p| p.id == id).map(|p| p.dir).collect(),
+    }
+}
+
+/// Moves the folders to the recycle bin. A plugin has to be switched off first. Its Lua part may take a moment to end,
+/// and until then Windows does not let go of the folder.
+pub fn remove(dirs: &[PathBuf]) -> Result<(), String> {
+    let end = Instant::now() + Duration::from_secs(8);
+    for d in dirs {
+        let probe = d.with_extension("omnivapor-remove");
+        loop {
+            match std::fs::rename(d, &probe).and_then(|_| std::fs::rename(&probe, d)) {
+                Ok(()) => break,
+                Err(e) if Instant::now() > end => return Err(e.to_string()),
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+        recycle(d)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn recycle(dir: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+    // The path of Steam in the registry has forward slashes, which this function does not take. The list ends with two zeros.
+    let from: Vec<u16> = dir.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).chain([0, 0]).collect();
+    // SAFETY: all fields may be zero, and `from` outlives the call.
+    let code = unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        // Windows asks if the folder cannot go to the recycle bin and would be lost.
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+        SHFileOperationW(&mut op)
+    };
+    if dir.exists() { Err(format!("{} ({code})", dir.display())) } else { Ok(()) }
+}
+
+#[cfg(not(windows))]
+fn recycle(dir: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
+}
+
 /// A path from an archive, if it stays inside the target folder and Windows can write it.
 fn safe(p: &Path) -> bool {
     p.components().all(|c| matches!(c, Component::Normal(n) if n.to_str().is_some_and(|n| !n.contains(['\\', ':']))))
@@ -251,11 +302,31 @@ mod tests {
         ]);
         let l = read(Kind::Plugin, "plugins", &raw).unwrap();
         assert_eq!(l.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a"]);
-        let files: Vec<_> = l[0].files.iter().map(|f| f.0.to_str().unwrap()).collect();
-        assert_eq!(files, ["dist/index.js", "plugin.json"]);
+        let files: Vec<_> = l[0].files.iter().map(|f| f.0.as_path()).collect();
+        assert_eq!(files, [Path::new("dist/index.js"), Path::new("plugin.json")]);
         assert_eq!(l[0].too_new(), Some("99.0"));
         assert!(read(Kind::Plugin, "plugins", b"<html>").is_err());
         assert!(read(Kind::Plugin, "plugins", &raw[..raw.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn removes_every_copy_and_nothing_else() {
+        let d = std::env::temp_dir().join(format!("omnivapor-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dirs = [d.join("one"), d.join("two")];
+        for (dir, name) in [(&dirs[0], "a"), (&dirs[1], "a"), (&dirs[1], "b")] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("plugin.json"), format!(r#"{{"name":"{name}"}}"#)).unwrap();
+            std::fs::write(dir.join(name).join("skin.json"), "{}").unwrap();
+        }
+        assert_eq!(copies(Kind::Theme, "A", &dirs).len(), 2);
+        let found = copies(Kind::Plugin, "a", &dirs);
+        assert_eq!(found, [dirs[0].join("a"), dirs[1].join("a")]);
+        // As in Steam's path from the registry.
+        remove(&found.iter().map(|p| PathBuf::from(p.to_string_lossy().replace('\\', "/"))).collect::<Vec<_>>()).unwrap();
+        assert!(copies(Kind::Plugin, "a", &dirs).is_empty());
+        assert!(dirs[0].is_dir() && dirs[1].join("b/plugin.json").is_file());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
