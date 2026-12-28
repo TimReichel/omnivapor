@@ -1,3 +1,6 @@
+## 0.10.1
+Plugins no longer lose what they show in Steam when you switch from Big Picture back to the desktop.
+
 ## 0.10.0
 Themes can now have Omnivapor recolor Steam's own interface, store and community pages instead of shipping copies of Steam's files. Randlos 1.4 needs this version.
 

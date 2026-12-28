@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "omnivapor"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.22.1",
  "eframe",
