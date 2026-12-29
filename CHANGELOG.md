@@ -1,3 +1,6 @@
+## 0.12.0
+The catalog shows a picture of every theme before you install it. Click it to enlarge.
+
 ## 0.11.3
 New catalog: install, update and uninstall themes and plugins in the window.
 

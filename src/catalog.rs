@@ -5,12 +5,23 @@ use crate::theme::Theme;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Theme,
     Plugin,
+}
+
+/// Folder at the top of a repository with a picture per item, named after its id. It lies outside the items, so that
+/// pictures are not installed and a new one needs no new version.
+const PREVIEWS: &str = "previews";
+
+/// A decoded preview picture as RGBA.
+pub struct Picture {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
 }
 
 impl Kind {
@@ -37,6 +48,7 @@ pub struct Item {
     pub name: String,
     pub description: String,
     pub version: String,
+    pub picture: Option<Arc<Picture>>,
     author: String,
     /// Oldest version of Omnivapor that it works with, from `needs` in the manifest.
     needs: String,
@@ -201,19 +213,38 @@ fn safe(p: &Path) -> bool {
     p.components().all(|c| matches!(c, Component::Normal(n) if n.to_str().is_some_and(|n| !n.contains(['\\', ':']))))
 }
 
+/// Decodes a JPEG. A broken or oversized one is left out, the item is offered without a picture then.
+fn picture(data: &[u8]) -> Option<Picture> {
+    let mut r = image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    // The largest texture that every graphics card takes is larger than this.
+    (limits.max_image_width, limits.max_image_height) = (Some(2048), Some(2048));
+    r.limits(limits);
+    let i = r.decode().ok()?.into_rgba8();
+    Some(Picture { size: [i.width() as usize, i.height() as usize], rgba: i.into_raw() })
+}
+
 /// Reads a repository packed by GitHub: one folder around everything, below `root` one folder per item.
 fn read(kind: Kind, root: &str, packed: &[u8]) -> Result<Vec<Item>, String> {
     // Far more than ever needed, but a broken archive cannot fill the memory.
     let plain = flate2::read::GzDecoder::new(packed).take(300 * 1024 * 1024);
     let mut archive = tar::Archive::new(plain);
     let mut folders: Vec<(String, Vec<(PathBuf, Vec<u8>)>)> = Vec::new();
+    let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
     for e in archive.entries().map_err(|e| e.to_string())? {
         let mut e = e.map_err(|e| e.to_string())?;
         if !e.header().entry_type().is_file() {
             continue;
         }
         let path = e.path().map_err(|e| e.to_string())?.into_owned();
-        let Ok(path) = path.components().skip(1).collect::<PathBuf>().strip_prefix(root).map(Path::to_path_buf) else { continue };
+        let path: PathBuf = path.components().skip(1).collect();
+        if path.parent() == Some(Path::new(PREVIEWS)) && path.extension().is_some_and(|e| e == "jpg") {
+            let mut data = Vec::new();
+            e.read_to_end(&mut data).map_err(|e| e.to_string())?;
+            pictures.extend(path.file_stem().and_then(|n| n.to_str()).map(|n| (n.to_string(), data)));
+            continue;
+        }
+        let Ok(path) = path.strip_prefix(root).map(Path::to_path_buf) else { continue };
         let mut parts = path.components();
         let Some(id) = parts.next().and_then(|c| c.as_os_str().to_str()).map(String::from) else { continue };
         let inner = parts.as_path().to_path_buf();
@@ -229,6 +260,9 @@ fn read(kind: Kind, root: &str, packed: &[u8]) -> Result<Vec<Item>, String> {
         }
     }
     let mut out: Vec<Item> = folders.into_iter().filter_map(|(id, files)| item(kind, id, files)).collect();
+    for i in &mut out {
+        i.picture = pictures.iter().find(|p| p.0 == i.id).and_then(|p| picture(&p.1)).map(Arc::new);
+    }
     out.sort_by_key(|i| i.name.to_lowercase());
     Ok(out)
 }
@@ -248,6 +282,7 @@ fn item(kind: Kind, id: String, mut files: Vec<(PathBuf, Vec<u8>)>) -> Option<It
         version: text("version"),
         author: text("author"),
         needs: text("needs"),
+        picture: None,
         kind,
         id,
         files,
@@ -270,6 +305,10 @@ mod tests {
     use super::*;
 
     fn pack(files: &[(&str, &str)]) -> Vec<u8> {
+        pack_bytes(&files.iter().map(|f| (f.0, f.1.as_bytes())).collect::<Vec<_>>())
+    }
+
+    fn pack_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         for (p, text) in files {
             let mut h = tar::Header::new_gnu();
@@ -278,7 +317,7 @@ mod tests {
             h.set_size(text.len() as u64);
             h.set_mode(0o644);
             h.set_cksum();
-            b.append(&h, text.as_bytes()).unwrap();
+            b.append(&h, *text).unwrap();
         }
         b.into_inner().unwrap().finish().unwrap()
     }
@@ -307,6 +346,31 @@ mod tests {
         assert_eq!(l[0].too_new(), Some("99.0"));
         assert!(read(Kind::Plugin, "plugins", b"<html>").is_err());
         assert!(read(Kind::Plugin, "plugins", &raw[..raw.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn pictures_belong_to_the_item_but_are_not_installed() {
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode(&[200; 4 * 2 * 3], 4, 2, image::ExtendedColorType::Rgb8).unwrap();
+        let mut huge = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut huge).encode(&vec![0; 3000 * 3], 3000, 1, image::ExtendedColorType::Rgb8).unwrap();
+        for (kind, root, manifest) in [(Kind::Theme, "", "skin.json"), (Kind::Plugin, "plugins/", "plugin.json")] {
+            let at = |id: &str| format!("r/{root}{id}/{manifest}");
+            let skin = |id: &str| format!(r#"{{"name":"{id}","version":"1.0"}}"#).into_bytes();
+            let raw = pack_bytes(&[
+                ("r/previews/a.jpg", &jpg),
+                ("r/previews/b.jpg", b"broken"),
+                ("r/previews/c.jpg", &huge),
+                (&at("a"), &skin("a")),
+                (&at("b"), &skin("b")),
+                (&at("c"), &skin("c")),
+                (&at("d"), &skin("d")),
+            ]);
+            let l = read(kind, root.trim_end_matches('/'), &raw).unwrap();
+            assert_eq!(l.iter().map(|i| (i.id.as_str(), i.picture.as_ref().map(|p| p.size))).collect::<Vec<_>>(), [("a", Some([4, 2])), ("b", None), ("c", None), ("d", None)]);
+            assert_eq!(l[0].picture.as_ref().unwrap().rgba.len(), 4 * 2 * 4);
+            assert!(l.iter().all(|i| i.files.len() == 1));
+        }
     }
 
     #[test]

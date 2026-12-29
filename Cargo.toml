@@ -1,6 +1,6 @@
 [package]
 name = "omnivapor"
-version = "0.11.3"
+version = "0.12.0"
 edition = "2021"
 description = "Loads themes and plugins into the Steam client without hooking into the Steam process"
 license = "MIT"
@@ -9,6 +9,8 @@ repository = "https://github.com/TimReichel/omnivapor"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }
+# Reads the preview pictures of the catalog.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tungstenite = "0.30"
 fancy-regex = "0.16"

@@ -207,6 +207,10 @@ struct App {
     /// Whether the catalog is shown instead of what is installed.
     browse: bool,
     catalog: Vec<Item>,
+    /// The pictures of the catalog on the graphics card, in the same order.
+    pictures: Vec<Option<egui::TextureHandle>>,
+    /// Name and picture that is shown enlarged.
+    enlarged: Option<(String, egui::TextureHandle)>,
     catalog_rx: Option<Receiver<Result<Vec<Item>, String>>>,
     catalog_asked: Option<Instant>,
     catalog_error: String,
@@ -254,7 +258,7 @@ impl App {
             args, notes, auto, report: Report::default(), running: true, polled: None, config, config_dir, steam, themes, other,
             compat: None, compat_rx: None, checked: Instant::now(), job: None, error: String::new(), filter: String::new(),
             update: update::find(), looked: Instant::now(), online: None, online_rx: None, asked: None, load: None, chosen,
-            browse: false, catalog: Vec::new(), catalog_rx: None, catalog_asked: None, catalog_error: String::new(), doomed: None, removal: None,
+            browse: false, catalog: Vec::new(), pictures: Vec::new(), enlarged: None, catalog_rx: None, catalog_asked: None, catalog_error: String::new(), doomed: None, removal: None,
         };
         a.measure();
         a
@@ -502,7 +506,7 @@ impl App {
     }
 
     /// Loads the catalog once a day, or as soon as it is opened if the daily search is off.
-    fn poll_catalog(&mut self) {
+    fn poll_catalog(&mut self, ctx: &egui::Context) {
         if (self.config.look || self.browse) && self.catalog_rx.is_none() && self.catalog_asked.is_none_or(|t| t.elapsed() > update::PAUSE) {
             self.catalog_asked = Some(Instant::now());
             let (tx, rx) = channel();
@@ -511,7 +515,17 @@ impl App {
         }
         if let Some(r) = self.catalog_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.catalog_rx = None;
-            self.catalog_error = r.map(|l| self.catalog = l).err().unwrap_or_default();
+            match r {
+                Ok(l) => {
+                    // Mipmaps keep the text in the small pictures from flickering into dots.
+                    let look = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+                    let load = |i: &Item| i.picture.as_ref().map(|p| ctx.load_texture(&i.id, egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba), look));
+                    self.pictures = l.iter().map(load).collect();
+                    self.catalog = l;
+                    self.catalog_error.clear();
+                }
+                Err(e) => self.catalog_error = e,
+            }
         }
     }
 
@@ -638,14 +652,17 @@ impl App {
                 if kind == Kind::Plugin {
                     ui.label(RichText::new(t!("Plugins have the same rights as programs on your PC. They are switched on right after installing.")).small());
                 }
-                for i in items.iter().filter(|i| i.kind == kind) {
+                for (n, i) in items.iter().enumerate().filter(|(_, i)| i.kind == kind) {
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.strong(&i.name);
-                        ui.weak(&i.version);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.action(ui, i));
-                    });
-                    ui.label(&i.description);
+                    match self.pictures.get(n).cloned().flatten() {
+                        Some(p) => {
+                            ui.horizontal_top(|ui| {
+                                self.thumbnail(ui, &i.name, p);
+                                ui.vertical(|ui| self.entry(ui, i));
+                            });
+                        }
+                        None => self.entry(ui, i),
+                    }
                     ui.separator();
                 }
             }
@@ -671,6 +688,36 @@ impl App {
                 ui.separator();
             }
         });
+    }
+
+    fn entry(&mut self, ui: &mut egui::Ui, i: &Item) {
+        ui.horizontal(|ui| {
+            ui.strong(&i.name);
+            ui.weak(&i.version);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.action(ui, i));
+        });
+        ui.label(&i.description);
+    }
+
+    fn thumbnail(&mut self, ui: &mut egui::Ui, name: &str, picture: egui::TextureHandle) {
+        let image = egui::Image::new(&picture).max_size(egui::vec2(224.0, 140.0)).corner_radius(4.0).alt_text(name).sense(egui::Sense::click());
+        if ui.add(image).on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text(t!("Enlarge")).clicked() {
+            self.enlarged = Some((name.to_string(), picture));
+        }
+    }
+
+    /// Shows the clicked picture as large as the window allows, until the next click or Escape.
+    fn enlarged(&mut self, ui: &mut egui::Ui) {
+        let Some((name, picture)) = &self.enlarged else { return };
+        let room = ui.ctx().content_rect().size() - egui::vec2(40.0, 70.0);
+        let r = egui::Modal::new(egui::Id::unique("picture")).show(ui.ctx(), |ui| {
+            ui.strong(name);
+            let image = egui::Image::new(picture).max_size(room).corner_radius(4.0).alt_text(name).sense(egui::Sense::click());
+            ui.add(image).on_hover_cursor(egui::CursorIcon::ZoomOut).clicked()
+        });
+        if r.inner || r.should_close() {
+            self.enlarged = None;
+        }
     }
 
     /// The button of an entry in the catalog, or why there is none.
@@ -848,8 +895,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             self.header(ui);
             ui.separator();
-            self.poll_catalog();
+            self.poll_catalog(ui.ctx());
             self.removal(ui);
+            self.enlarged(ui);
             let updates = self.updates().len();
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.browse, false, t!("Installed"));
