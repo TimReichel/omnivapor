@@ -28,6 +28,20 @@ pub struct Condition {
     formerly: Option<(String, BTreeMap<String, String>)>,
 }
 
+impl Condition {
+    /// The two values of an option that only switches something on, such as "no" and "yes".
+    pub fn off_and_on(&self) -> Option<(&str, &str)> {
+        let [a, b] = self.values.as_slice() else { return None };
+        let is = |v: &str, words: [&str; 3]| words.iter().any(|w| v.eq_ignore_ascii_case(w));
+        let (off, on) = (["no", "off", "false"], ["yes", "on", "true"]);
+        if is(a, off) && is(b, on) {
+            Some((a, b))
+        } else {
+            (is(a, on) && is(b, off)).then_some((b, a))
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub id: String,
@@ -317,5 +331,14 @@ mod tests {
         assert_eq!(value(&[("Farbe", "Rot"), ("Color", "Blue")]), "Blue");
         assert_eq!(value(&[("Farbe", "Unknown")]), "Blue");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn yes_and_no_become_a_switch() {
+        let c = |v: &[&str]| Condition { name: String::new(), description: String::new(), group: String::new(), default: String::new(), values: v.iter().map(|v| v.to_string()).collect(), slider: None, formerly: None };
+        assert_eq!(c(&["yes", "no"]).off_and_on(), Some(("no", "yes")));
+        assert_eq!(c(&["Off", "On"]).off_and_on(), Some(("Off", "On")));
+        assert_eq!(c(&["Blue", "Red"]).off_and_on(), None);
+        assert_eq!(c(&["yes", "no", "auto"]).off_and_on(), None);
     }
 }
