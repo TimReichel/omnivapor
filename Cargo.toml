@@ -1,6 +1,6 @@
 [package]
 name = "omnivapor"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 description = "Loads themes and plugins into the Steam client without hooking into the Steam process"
 license = "MIT"

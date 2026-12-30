@@ -38,7 +38,7 @@ for k in sorted(included, key=lambda k: (packages[k]["name"], packages[k]["versi
                 names.append(head)
 
 out = ["Omnivapor contains the following packages by others. These are their licenses.\n"]
-for file, name in (("LICENSE-classmap.md", "Millennium, data/classmap.json (MIT)"), ("LICENSE-SDK-LGPL.txt", "@steambrew/sdk 1.1.2, data/sdk.js, modified (LGPL-2.1-only). Its source comes with every release of Omnivapor as sdk-source.tar.gz")):
+for file, name in (("data/fonts/LICENSE-Archivo.txt", "Archivo, data/fonts, cut down to Latin letters (OFL-1.1)"), ("LICENSE-classmap.md", "Millennium, data/classmap.json (MIT)"), ("LICENSE-SDK-LGPL.txt", "@steambrew/sdk 1.1.2, data/sdk.js, modified (LGPL-2.1-only). Its source comes with every release of Omnivapor as sdk-source.tar.gz")):
     texts[(ROOT / file).read_text("utf-8").strip()] = [name]
 for t, names in texts.items():
     out.append("=" * 80 + "\n" + "\n".join(names) + "\n" + "=" * 80 + "\n\n" + t + "\n")

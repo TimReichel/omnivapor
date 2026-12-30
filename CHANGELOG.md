@@ -1,3 +1,6 @@
+## 0.13.0
+The window has a new look: pages at the side, themes to choose by picture, plugins with a description, and messages where you see them.
+
 ## 0.12.0
 The catalog shows a picture of every theme before you install it. Click it to enlarge.
 

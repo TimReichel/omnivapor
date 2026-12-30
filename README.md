@@ -10,29 +10,31 @@ Omnivapor is not affiliated with or supported by Valve. Steam is a trademark of 
 1. Download `omnivapor.exe` from the [latest release](../../releases/latest) and put it into a folder of its own.
 2. Windows warns at the first start ("Windows protected your PC") because the program is not signed. Continue with "More info" and "Run anyway". To be sure, compare the checksum with `sha256` in `update.json` (`Get-FileHash omnivapor.exe`) or build Omnivapor yourself.
 
-To remove it, untick "Start automatically with Steam", quit Omnivapor next to the clock and delete the folders `%LOCALAPPDATA%\Programs\Omnivapor` and `%APPDATA%\Omnivapor`.
+To remove it, switch off "Start automatically with Steam" under "Settings", quit Omnivapor next to the clock and delete the folders `%LOCALAPPDATA%\Programs\Omnivapor` and `%APPDATA%\Omnivapor`.
 
 ## Use
 1. Start `omnivapor.exe`. Themes, plugins and options that another theme loader has set up in the Steam folder are taken over.
-2. If that loader is still active, choose "Pause the other theme loader and start Steam". This only renames `wsock32.dll` in the Steam folder, and "Back to the other theme loader" undoes it.
-3. Tick "Start automatically with Steam". From then on, just start Steam as usual.
+2. If that loader is still active, choose "Pause it and start Steam". This only renames `wsock32.dll` in the Steam folder, and "Back to the other theme loader" under "Settings" undoes it.
+3. Switch on "Start automatically with Steam" under "Settings". From then on, just start Steam as usual.
 
 If a theme renames an option in `skin.json`, `"formerly": { "name": "…", "values": { "old": "new" } }` in that option keeps the choices users have saved.
 
-The "Catalog" tab lists the themes and plugins from [omnivapor-themes](https://github.com/TimReichel/omnivapor-themes) and [omnivapor-plugins](https://github.com/TimReichel/omnivapor-plugins), as they are on the main branch there. One click installs or updates them. Updates replace the files that come with a theme or plugin, files you added yourself stay. "Uninstall", also for themes and plugins from elsewhere, moves a theme or plugin to the recycle bin; its saved settings and data are kept. An entry can set `"needs": "0.11"` in its `skin.json` or `plugin.json` if it requires a newer Omnivapor. A picture named `previews/<id>.jpg` at the top of the repository is shown next to the entry.
+A click on a theme under "Themes" applies it, its options are below.
+
+The "Catalog" page lists the themes and plugins from [omnivapor-themes](https://github.com/TimReichel/omnivapor-themes) and [omnivapor-plugins](https://github.com/TimReichel/omnivapor-plugins), as they are on the main branch there. One click installs or updates them. Updates replace the files that come with a theme or plugin, files you added yourself stay. "Uninstall", also for themes and plugins from elsewhere, moves a theme or plugin to the recycle bin; its saved settings and data are kept. An entry can set `"needs": "0.11"` in its `skin.json` or `plugin.json` if it requires a newer Omnivapor. A picture named `previews/<id>.jpg` at the top of the repository is shown with the entry, and under "Themes" once the theme is installed.
 
 Your own themes belong in `%APPDATA%\Omnivapor\themes`, plugins in `%APPDATA%\Omnivapor\plugins`.
 
 ## Automatic start
-Ticking the box does three things, and unticking it undoes the last two:
+Switching it on does three things, and switching it off undoes the last two:
 - copies Omnivapor to `%LOCALAPPDATA%\Programs\Omnivapor`
 - adds Omnivapor to the user's Windows autostart (`HKCU\...\Run`)
 - puts the empty file `.cef-enable-remote-debugging` into the Steam folder, so that Steam opens its debug interface on every start
 
-Omnivapor then waits for Steam next to the clock. Without the tick, the theme ends as soon as the window is closed. Steam rebuilds its interface when that happens, games keep running.
+Omnivapor then waits for Steam next to the clock. If it is off, the theme ends as soon as the window is closed. Steam rebuilds its interface when that happens, games keep running.
 
 ## Structure
-`background.rs` keeps the theme active, the window (`main.rs`) is a separate process. The two talk through `config.json`, `status.json`, `open-panel` and `stop` in `%APPDATA%\Omnivapor`. Texts are in English in the code, their German translation is in `data/de.json`.
+`background.rs` keeps the theme active, the window (`main.rs`, its colors and widgets in `look.rs`) is a separate process. The two talk through `config.json`, `status.json`, `open-panel` and `stop` in `%APPDATA%\Omnivapor`. Texts are in English in the code, their German translation is in `data/de.json`.
 
 ## Safety nets
 - If a theme leaves a window empty, it is removed from that window after about 2.5 seconds.
@@ -55,7 +57,7 @@ Some updates rename Steam's classes, and themes no longer fit. `heal.rs` remembe
 - A later rule in the theme wins as usual, so put the import at the top.
 
 ## Theme scripts
-They run when "Scripts" is ticked. A script can control Steam, so only switch this on for themes you trust.
+They run when "Theme scripts" is on under "Settings". A script can control Steam, so only switch this on for themes you trust.
 
 ## Plugins
 Omnivapor looks in `%APPDATA%\Omnivapor\plugins`, `Steam\millennium\plugins` and `Steam\plugins`. A plugin can control Steam and access files, so only switch on what you trust.
@@ -77,7 +79,7 @@ A plugin is a folder with `plugin.json` (`name`, `common_name`, `version`, `desc
 In Lua, `require("omnivapor")` returns the host functions (`steam_path`, `config`, `call_frontend_method` and others). See [omnivapor-plugins](https://github.com/TimReichel/omnivapor-plugins) for examples.
 
 ## Updates
-Omnivapor asks GitHub once a day for a new version and offers it in the window. It is only installed after you click. Nothing is transmitted beyond what every web request contains (IP address, program name). "Check for updates" at the bottom of the window switches this off.
+Omnivapor asks GitHub once a day for a new version and offers it in the window. It is only installed after you click. Nothing is transmitted beyond what every web request contains (IP address, program name). "Check for updates" under "Settings" switches this off.
 - All copies of the program are swapped. If the checksum is wrong, nothing changes. If the new version does not start, the old one comes back.
 - Without internet: put `omnivapor.exe` and `update.json` (`version`, `sha256`, `notes`) into `Downloads\Omnivapor\update` or into the folder `update` next to the program. `test/package.sh` builds such a package.
 
